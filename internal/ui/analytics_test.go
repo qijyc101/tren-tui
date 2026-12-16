@@ -707,7 +707,7 @@ func TestSaveFailureNoticeFitsAllSizesAndKeepsHistoryInMemory(t *testing.T) {
 	for _, size := range sizes {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
 			f := newFixture(t)
-			blockingFile := filepath.Join(t.TempDir(), "blocked")
+			blockingFile := filepath.Join(testTempDir(t), "blocked")
 			if err := os.WriteFile(blockingFile, []byte("file, not dir"), 0o644); err != nil {
 				t.Fatalf("blocking file: %v", err)
 			}

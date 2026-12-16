@@ -62,8 +62,11 @@ func TestHomeViewContent(t *testing.T) {
 		"enter ↵",
 		"статистика",
 		"s статистика",
+		"предложения",
+		"d предложения",
 		"выйти",
 		"бесконечный забег · строгий режим",
+		"0 / 200",
 		"личный рекорд",
 		"пока пусто - начни первый забег",
 	) {
@@ -564,6 +567,12 @@ func recordsBest(cpm float64, chars int, accuracy float64) records.Best {
 
 func viewWithZones(t *testing.T, m Model, ids ...string) map[string]*zone.ZoneInfo {
 	t.Helper()
+
+	// Drop zones from the previous frame so the polling below waits for the
+	// asynchronous scan of this View call instead of accepting stale bounds.
+	for _, id := range ids {
+		zone.Clear(id)
+	}
 
 	view := m.View()
 	if view.Content == "" {

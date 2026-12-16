@@ -191,6 +191,12 @@ func (m Model) customButtons(p palette) string {
 }
 
 func (m *Model) openCustom() {
+	if m.bank != nil {
+		if err := m.bank.ReloadCustom(); err == nil {
+			m.persistProgress()
+		}
+	}
+
 	m.screen = screenCustom
 	m.customInput = nil
 	m.customNotice = ""

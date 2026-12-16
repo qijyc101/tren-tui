@@ -7,11 +7,11 @@ import (
 )
 
 const (
-	homeStartWidth = 46
-	homeStatsWidth = 16
+	homeStartWidth  = 46
+	homeStatsWidth  = 16
 	homeCustomWidth = 16
-	homeQuitWidth  = 10
-	pauseWidth     = 13
+	homeQuitWidth   = 10
+	pauseWidth      = 13
 
 	statsAgainWidth = 22
 	statsGhostWidth = 12

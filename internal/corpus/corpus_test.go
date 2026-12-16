@@ -69,8 +69,8 @@ func TestSentencesAreWellFormed(t *testing.T) {
 		}
 	}
 
-	if len(seen) < 50 {
-		t.Errorf("corpus is too small: %d sentences", len(seen))
+	if len(seen) < 200 {
+		t.Errorf("corpus is too small: %d sentences, want at least 200", len(seen))
 	}
 
 	for _, end := range []rune{'.', '!', '?'} {

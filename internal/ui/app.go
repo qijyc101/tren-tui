@@ -84,8 +84,8 @@ type Model struct {
 
 	progressSaveFailed bool
 
-	customInput    []rune
-	customNotice   string
+	customInput     []rune
+	customNotice    string
 	customNoticeErr bool
 
 	hoverZone   string

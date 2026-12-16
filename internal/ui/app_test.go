@@ -11,6 +11,7 @@ import (
 	zone "github.com/lrstanley/bubblezone/v2"
 
 	"tren-tui/internal/records"
+	"tren-tui/internal/sentences"
 	"tren-tui/internal/typing"
 )
 
@@ -39,20 +40,54 @@ type fixture struct {
 	seed  uint64
 }
 
+const (
+	testDirCleanupAttempts = 20
+	testDirCleanupDelay    = 25 * time.Millisecond
+)
+
+// testTempDir works like t.TempDir but retries cleanup: on Windows freshly
+// written JSON files can briefly stay locked by the filesystem or antivirus,
+// making RemoveAll fail with "directory is not empty".
+func testTempDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("", "tren-test-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+
+	t.Cleanup(func() {
+		for attempt := 0; attempt < testDirCleanupAttempts; attempt++ {
+			err := os.RemoveAll(dir)
+			if err == nil || os.IsNotExist(err) {
+				return
+			}
+
+			time.Sleep(testDirCleanupDelay)
+		}
+	})
+
+	return dir
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
 	return &fixture{
 		clock: &fakeClock{current: time.Date(2026, time.December, 16, 10, 0, 0, 0, time.UTC)},
-		store: records.NewStore(filepath.Join(t.TempDir(), "tren", "records.json")),
+		store: records.NewStore(filepath.Join(testTempDir(t), "tren", "records.json")),
 	}
 }
 
 func (f *fixture) newModel(width, height int) Model {
 	f.seed = 0
 
+	bank := sentences.NewBank(filepath.Dir(f.store.Path()))
+	_ = bank.Load()
+
 	return NewModel(Config{
 		Store: f.store,
+		Bank:  bank,
 		Clock: f.clock.Now,
 		NextSeed: func() uint64 {
 			f.seed++
@@ -659,7 +694,7 @@ func TestCorruptRecordIsIgnored(t *testing.T) {
 
 func TestSaveFailureIsShown(t *testing.T) {
 	f := newFixture(t)
-	blockingFile := filepath.Join(t.TempDir(), "blocked")
+	blockingFile := filepath.Join(testTempDir(t), "blocked")
 	if err := os.WriteFile(blockingFile, []byte("file, not dir"), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
