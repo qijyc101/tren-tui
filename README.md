@@ -45,6 +45,39 @@ go build -o tren .
 go build -o tren.exe .
 ```
 
+## Установка через Scoop (Windows)
+
+Готовый `tren.exe` устанавливается из GitHub Release и доступен как команда `tren`:
+
+```powershell
+scoop bucket add tren-tui https://github.com/qijyc101/tren-tui
+scoop install tren
+```
+
+Можно установить напрямую из манифеста без добавления бакета:
+
+```powershell
+scoop install https://raw.githubusercontent.com/qijyc101/tren-tui/main/bucket/tren.json
+```
+
+Обновление и удаление:
+
+```powershell
+scoop update tren
+scoop uninstall tren
+```
+
+Scoop кладёт в `PATH` только сам бинарник; данные приложения остаются в `%AppData%\tren`, поэтому обновление и переустановка не удаляют рекорды, прогресс и свои предложения.
+
+### Публикация релиза
+
+Манифест `bucket/tren.json` ссылается на GitHub Release. Workflow `.github/workflows/release.yml` запускается по тегу `v*`, прогоняет тесты, собирает воспроизводимый архив `tren-vX.Y.Z-windows-amd64.zip` с файлом `.sha256` и публикует GitHub Release. Для нового релиза обновите `version`, `url` и `hash` в `bucket/tren.json` (хэш печатает `go run ./tools/package -version vX.Y.Z`), закоммитьте изменения и отправьте тег:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 ## Управление
 
 | Экран | Клавиатура | Мышь |
@@ -117,6 +150,9 @@ go build -o tren.exe .
 .
 ├── main.go                     точка входа, запуск Bubble Tea
 ├── examples/sentences.txt      пример файла для импорта предложений
+├── bucket/tren.json            Scoop-манифест
+├── tools/package/              воспроизводимая сборка zip и sha256 для релиза
+├── .github/workflows/          публикация GitHub Release по тегу
 ├── internal/
 │   ├── corpus/                 встроенные русские предложения (200) и их проверки
 │   ├── sentences/              пул предложений, sentences.txt, прогресс и его сброс

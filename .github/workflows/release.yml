@@ -1,0 +1,53 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-amd64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Test
+        shell: pwsh
+        run: go test ./... -count=1
+
+      - name: Package
+        shell: pwsh
+        run: go run ./tools/package -version ${{ github.ref_name }}
+
+      - name: Verify Scoop manifest
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $manifest = Get-Content bucket/tren.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($manifest.version -ne $tag.TrimStart("v")) {
+            throw "bucket/tren.json version $($manifest.version) does not match tag $tag"
+          }
+
+          $expected = $manifest.architecture.'64bit'.hash
+          $actual = (Get-Content "dist/tren-$tag-windows-amd64.zip.sha256" -Raw).Trim()
+          if ($actual -ne $expected) {
+            throw "bucket/tren.json hash $expected does not match built archive $actual"
+          }
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $zip = "dist/tren-$tag-windows-amd64.zip"
+          $sha = "$zip.sha256"
+          gh release create $tag $zip $sha --title "трен $tag" --generate-notes
