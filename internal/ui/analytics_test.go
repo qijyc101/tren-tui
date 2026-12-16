@@ -332,7 +332,7 @@ func TestStatsScreenShowsCurrentHeatmapAndRunHistory(t *testing.T) {
 	}
 
 	m = typeExpected(t, m, 20)
-	f.clock.Advance(10 * time.Second)
+	f.clock.Advance(time.Minute)
 	m = finishViaPause(t, m)
 
 	if m.heat[firstKey] != 2 {
@@ -363,7 +363,7 @@ func TestStatsScreenShowsCurrentHeatmapAndRunHistory(t *testing.T) {
 	// Second, slower run: history grows and global totals add up.
 	m, _ = pressKey(t, m, "r")
 	m = typeExpected(t, m, 30)
-	f.clock.Advance(30 * time.Second)
+	f.clock.Advance(time.Minute)
 	m = finishViaPause(t, m)
 
 	if len(m.history) != 2 {
@@ -453,7 +453,7 @@ func TestProgressShowsAggregatedHeatmapAndPersists(t *testing.T) {
 
 	m, key1 := pressWrongOnCurrent(t, m, 2)
 	m = typeExpected(t, m, 20)
-	f.clock.Advance(10 * time.Second)
+	f.clock.Advance(time.Minute)
 	m = finishViaPause(t, m)
 
 	label1 := strings.ToUpper(string(key1))
@@ -480,7 +480,7 @@ func TestProgressShowsAggregatedHeatmapAndPersists(t *testing.T) {
 	requireScreen(t, m, screenRun)
 	m, key2 := pressWrongOnCurrent(t, m, 3)
 	m = typeExpected(t, m, 30)
-	f.clock.Advance(20 * time.Second)
+	f.clock.Advance(time.Minute)
 	m = finishViaPause(t, m)
 
 	if key2 != key1 {
@@ -672,7 +672,7 @@ func TestLegacyBestAppearsInHistory(t *testing.T) {
 
 	m = startRun(t, m)
 	m = typeExpected(t, m, 60)
-	f.clock.Advance(30 * time.Second)
+	f.clock.Advance(time.Minute)
 	m = finishViaPause(t, m)
 
 	if len(m.history) != 2 {
@@ -715,7 +715,7 @@ func TestSaveFailureNoticeFitsAllSizesAndKeepsHistoryInMemory(t *testing.T) {
 			f.store = records.NewStore(filepath.Join(blockingFile, "records.json"))
 			m := startRun(t, f.newModel(size[0], size[1]))
 			m = typeExpected(t, m, 5)
-			f.clock.Advance(10 * time.Second)
+			f.clock.Advance(time.Minute)
 			m = finishViaPause(t, m)
 
 			if m.notice != saveFailedNotice {

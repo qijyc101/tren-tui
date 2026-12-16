@@ -12,6 +12,7 @@ const (
 	sideMargin        = 2
 	minTerminalWidth  = 56
 	minTerminalHeight = 18
+	screenChromeLines = 4 // header and footer, two lines each
 	ruleChar          = "─"
 )
 

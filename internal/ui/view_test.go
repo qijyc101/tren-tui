@@ -64,13 +64,20 @@ func TestHomeViewContent(t *testing.T) {
 		"s статистика",
 		"предложения",
 		"d предложения",
-		"выйти",
+		"выход",
+		"ctrl+c выход",
+		"сбросить статистику",
+		"удалить свои",
 		"бесконечный забег · строгий режим",
 		"0 / 200",
 		"личный рекорд",
 		"пока пусто - начни первый забег",
 	) {
 		t.Fatalf("home view is missing required copy:\n%s", content)
+	}
+
+	if strings.Contains(content, "q выйти") || strings.Contains(content, "q выход") {
+		t.Fatalf("home view still advertises q as exit:\n%s", content)
 	}
 
 	for _, redundant := range []string{
@@ -119,8 +126,12 @@ func TestFramesAtVariousSizes(t *testing.T) {
 			m := f.newModel(width, height)
 
 			home := assertFrame(t, m, width, height)
-			if !containsAll(home, "начать забег", "статистика", "выйти", "печатай.") {
+			if !containsAll(home, "начать забег", "статистика", "выход", "сбросить статистику", "удалить свои", "печатай.") {
 				t.Fatalf("home frame missing content:\n%s", home)
+			}
+
+			if strings.Contains(home, "q выйти") || strings.Contains(home, "q выход") {
+				t.Fatalf("home frame still advertises q as exit:\n%s", home)
 			}
 
 			m = startRun(t, m)
@@ -143,7 +154,7 @@ func TestFramesAtVariousSizes(t *testing.T) {
 			}
 
 			m = typeExpected(t, m, 15)
-			f.clock.Advance(12 * time.Second)
+			f.clock.Advance(time.Minute)
 			assertFrame(t, m, width, height)
 
 			m, _ = pressKey(t, m, "esc")
@@ -352,7 +363,7 @@ func TestTooSmallScreen(t *testing.T) {
 	// Once the window grows, the home screen returns.
 	m, _ = updateMsg(t, m, tea.WindowSizeMsg{Width: 56, Height: 18})
 	content = assertFrame(t, m, 56, 18)
-	if !containsAll(content, "начать забег", "выйти") {
+	if !containsAll(content, "начать забег", "выход") {
 		t.Fatalf("home screen did not render after growing:\n%s", content)
 	}
 }

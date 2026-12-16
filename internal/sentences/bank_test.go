@@ -239,6 +239,262 @@ func TestBankCorruptProgressAndReloadCustom(t *testing.T) {
 	}
 }
 
+func TestBankImportFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	bank := NewBank(dir)
+	if err := bank.Load(); err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	builtin := bank.All()[0]
+	existing := "Существующее своё предложение."
+	if _, err := bank.AddCustom(existing); err != nil {
+		t.Fatalf("AddCustom() error = %v", err)
+	}
+
+	first := "Импортированное предложение!"
+	second := "Ещё одно предложение из файла."
+	importPath := filepath.Join(dir, "import-source.txt")
+	importContent := append([]byte{}, utf8ByteOrderMark...)
+	importContent = append(importContent, []byte("# заголовок\r\n\r\n  Импортированное   предложение! \r\n"+
+		builtin+"\r\n"+
+		first+"\r\n"+
+		second+"\r\n")...)
+
+	if err := os.WriteFile(importPath, importContent, 0o644); err != nil {
+		t.Fatalf("WriteFile import source: %v", err)
+	}
+
+	result, err := bank.ImportFile(`"` + importPath + `"`)
+	if err != nil {
+		t.Fatalf("ImportFile() error = %v", err)
+	}
+
+	if result.Added != 2 || result.Duplicates != 2 {
+		t.Fatalf("ImportFile() result = %+v, want added=2 duplicates=2", result)
+	}
+
+	wantCustom := []string{existing, first, second}
+	if !slices.Equal(bank.Custom(), wantCustom) {
+		t.Fatalf("Custom() after import = %q, want %q", bank.Custom(), wantCustom)
+	}
+
+	if got := bank.Progress().Total; got != bank.BuiltinCount()+3 {
+		t.Fatalf("active pool after import = %d, want builtin+3", got)
+	}
+
+	customData, err := os.ReadFile(filepath.Join(dir, customFileName))
+	if err != nil {
+		t.Fatalf("ReadFile custom: %v", err)
+	}
+
+	for _, want := range []string{existing, first, second} {
+		if !strings.Contains(string(customData), want+"\n") {
+			t.Fatalf("custom file missing %q:\n%s", want, customData)
+		}
+	}
+
+	reloaded := NewBank(dir)
+	if err := reloaded.Load(); err != nil {
+		t.Fatalf("reloaded Load() error = %v", err)
+	}
+
+	if !slices.Equal(reloaded.Custom(), wantCustom) {
+		t.Fatalf("reloaded Custom() = %q, want %q", reloaded.Custom(), wantCustom)
+	}
+
+	again, err := bank.ImportFile(importPath)
+	if err != nil {
+		t.Fatalf("second ImportFile() error = %v", err)
+	}
+
+	if again.Added != 0 || again.Duplicates != 4 {
+		t.Fatalf("second ImportFile() result = %+v, want added=0 duplicates=4", again)
+	}
+}
+
+func TestBankImportFileErrorsAreAtomic(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	bank := NewBank(dir)
+	if err := bank.Load(); err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if _, err := bank.AddCustom("Уже есть."); err != nil {
+		t.Fatalf("AddCustom() error = %v", err)
+	}
+
+	beforeCustom := slices.Clone(bank.Custom())
+	beforeTotal := bank.Progress().Total
+
+	if _, err := bank.ImportFile("   "); !errors.Is(err, ErrEmptyImportPath) {
+		t.Fatalf("ImportFile(empty) error = %v, want ErrEmptyImportPath", err)
+	}
+
+	if _, err := bank.ImportFile(filepath.Join(dir, "missing.txt")); err == nil || !strings.Contains(err.Error(), "не найден") {
+		t.Fatalf("ImportFile(missing) error = %v, want not found", err)
+	}
+
+	invalidUTF8 := filepath.Join(dir, "bad-utf8.txt")
+	if err := os.WriteFile(invalidUTF8, []byte{0xff, 0xfe, 0xfd}, 0o644); err != nil {
+		t.Fatalf("WriteFile bad utf8: %v", err)
+	}
+
+	if _, err := bank.ImportFile(invalidUTF8); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("ImportFile(bad utf8) error = %v, want UTF-8 error", err)
+	}
+
+	emptyImport := filepath.Join(dir, "empty-import.txt")
+	if err := os.WriteFile(emptyImport, []byte("# только комментарий\n\n   \n"), 0o644); err != nil {
+		t.Fatalf("WriteFile empty import: %v", err)
+	}
+
+	if _, err := bank.ImportFile(emptyImport); !errors.Is(err, ErrNoSentencesInFile) {
+		t.Fatalf("ImportFile(no sentences) error = %v, want ErrNoSentencesInFile", err)
+	}
+
+	tooLong := filepath.Join(dir, "too-long.txt")
+	longLine := "Длинная строка " + strings.Repeat("а", MaxCustomRunes)
+	content := "Хорошее предложение.\n# комментарий\n" + longLine + "\n"
+	if err := os.WriteFile(tooLong, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile too long: %v", err)
+	}
+
+	if _, err := bank.ImportFile(tooLong); err == nil || !strings.Contains(err.Error(), "строка 3") {
+		t.Fatalf("ImportFile(too long) error = %v, want line 3 error", err)
+	}
+
+	if !slices.Equal(bank.Custom(), beforeCustom) || bank.Progress().Total != beforeTotal {
+		t.Fatalf("failed imports changed bank: custom=%q total=%d", bank.Custom(), bank.Progress().Total)
+	}
+
+	memory := NewBank("")
+	if err := memory.Load(); err != nil {
+		t.Fatalf("memory Load() error = %v", err)
+	}
+
+	validImport := filepath.Join(dir, "valid.txt")
+	if err := os.WriteFile(validImport, []byte("Предложение для памяти.\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile valid: %v", err)
+	}
+
+	result, err := memory.ImportFile(validImport)
+	if err != nil || result.Added != 1 {
+		t.Fatalf("memory ImportFile() = (%+v, %v), want 1 added", result, err)
+	}
+
+	if !slices.Contains(memory.Custom(), "Предложение для памяти.") {
+		t.Fatalf("memory custom = %q, missing imported sentence", memory.Custom())
+	}
+}
+
+func TestBankClearCustomAndResetProgress(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	bank := NewBank(dir)
+	if err := bank.Load(); err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	custom := "Своё предложение для очистки."
+	if _, err := bank.AddCustom(custom); err != nil {
+		t.Fatalf("AddCustom() error = %v", err)
+	}
+
+	builtin := bank.All()[0]
+	bank.Complete(builtin)
+	bank.Complete(custom)
+	if err := bank.SaveProgress(); err != nil {
+		t.Fatalf("SaveProgress() error = %v", err)
+	}
+
+	if err := bank.ClearCustom(); err != nil {
+		t.Fatalf("ClearCustom() error = %v", err)
+	}
+
+	if len(bank.Custom()) != 0 {
+		t.Fatalf("Custom() after ClearCustom() = %q, want empty", bank.Custom())
+	}
+
+	if bank.Progress().Total != bank.BuiltinCount() {
+		t.Fatalf("total after ClearCustom() = %d, want %d", bank.Progress().Total, bank.BuiltinCount())
+	}
+
+	if !bank.IsCompleted(builtin) {
+		t.Fatal("ClearCustom() dropped completion of a built-in sentence")
+	}
+
+	if bank.IsCompleted(custom) {
+		t.Fatal("ClearCustom() kept completion of a removed custom sentence")
+	}
+
+	afterClear := NewBank(dir)
+	if err := afterClear.Load(); err != nil {
+		t.Fatalf("Load() after ClearCustom() error = %v", err)
+	}
+
+	if afterClear.Progress().Completed != 1 || afterClear.Progress().Total != afterClear.BuiltinCount() || len(afterClear.Custom()) != 0 {
+		t.Fatalf("persisted state after ClearCustom() = (progress=%+v custom=%q), want built-in completion only", afterClear.Progress(), afterClear.Custom())
+	}
+
+	if afterClear.IsCompleted(custom) {
+		t.Fatal("persisted progress still marks removed custom sentence completed")
+	}
+
+	fileData, err := os.ReadFile(filepath.Join(dir, customFileName))
+	if err != nil {
+		t.Fatalf("ReadFile custom after clear: %v", err)
+	}
+
+	if string(fileData) != customFileHeader {
+		t.Fatalf("sentences.txt after ClearCustom() = %q, want header", fileData)
+	}
+
+	if err := bank.ResetProgress(); err != nil {
+		t.Fatalf("ResetProgress() error = %v", err)
+	}
+
+	if progress := bank.Progress(); progress.Completed != 0 {
+		t.Fatalf("progress after ResetProgress() = %+v, want 0 completed", progress)
+	}
+
+	reloaded := NewBank(dir)
+	if err := reloaded.Load(); err != nil {
+		t.Fatalf("reloaded Load() error = %v", err)
+	}
+
+	if len(reloaded.Custom()) != 0 || reloaded.Progress().Completed != 0 {
+		t.Fatalf("reloaded state after reset = (custom=%q progress=%+v), want clean", reloaded.Custom(), reloaded.Progress())
+	}
+
+	memory := NewBank("")
+	if err := memory.Load(); err != nil {
+		t.Fatalf("memory Load() error = %v", err)
+	}
+
+	if _, err := memory.AddCustom("В памяти."); err != nil {
+		t.Fatalf("memory AddCustom() error = %v", err)
+	}
+
+	memory.Complete("В памяти.")
+	if err := memory.ClearCustom(); err != nil {
+		t.Fatalf("memory ClearCustom() error = %v", err)
+	}
+
+	if err := memory.ResetProgress(); err != nil {
+		t.Fatalf("memory ResetProgress() error = %v", err)
+	}
+
+	if len(memory.Custom()) != 0 || memory.Progress().Completed != 0 {
+		t.Fatalf("memory state after reset = (%q, %+v), want clean", memory.Custom(), memory.Progress())
+	}
+}
+
 func TestBankEnsureCustomFileAndMemoryBank(t *testing.T) {
 	t.Parallel()
 

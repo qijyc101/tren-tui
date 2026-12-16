@@ -10,15 +10,20 @@ const (
 	homeStartWidth  = 46
 	homeStatsWidth  = 16
 	homeCustomWidth = 16
-	homeQuitWidth   = 10
+	homeQuitWidth   = 16
 	pauseWidth      = 13
 
-	statsAgainWidth = 22
-	statsGhostWidth = 12
-	customAddWidth  = 24
-	customBackWidth = 14
-	buttonPadding   = 2
-	buttonGap       = 2
+	statsAgainWidth     = 22
+	statsMenuWidth      = 10
+	statsExitWidth      = 16
+	customAddWidth      = 20
+	customImportWidth   = 14
+	customImportGoWidth = 28
+	customBackWidth     = 14
+	resetConfirmWidth   = 24
+	resetCancelWidth    = 14
+	buttonPadding       = 2
+	buttonGap           = 2
 )
 
 type buttonKind uint8
@@ -26,6 +31,7 @@ type buttonKind uint8
 const (
 	buttonPrimary buttonKind = iota
 	buttonGhost
+	buttonDanger
 )
 
 type keyHint struct {
@@ -68,6 +74,12 @@ func renderButton(p palette, label, key string, width int, kind buttonKind, hove
 			Foreground(fg).
 			Background(p.ghost).
 			Bold(hovered)
+	case buttonDanger:
+		style = lipgloss.NewStyle().
+			Foreground(p.accentInk).
+			Background(p.error).
+			Bold(true).
+			Underline(hovered)
 	}
 
 	return style.Render(content)

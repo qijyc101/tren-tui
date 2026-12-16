@@ -25,7 +25,6 @@ const (
 	compactChartRows       = 4
 	stackedDigitsChartRows = 6
 	sectionGapCap          = 2
-	screenChromeLines      = 4 // header and footer, two lines each
 	compactSummaryHeight   = 2
 	compactBaseLines       = 1 + compactSummaryHeight + 1 // head, summary, buttons
 	digitsBaseLines        = 1 + digitHeight + 2 + 1 + 1  // status, digits, metrics, record, buttons
@@ -60,7 +59,7 @@ func (m Model) statsScreen() string {
 	footer := footerLines(
 		m.width,
 		p,
-		renderHints(p, keyHint{key: "esc", label: "в меню"}, keyHint{key: "ctrl+c", label: "выход"}),
+		renderHints(p, keyHint{key: "esc", label: "в меню"}, keyHint{key: "q/ctrl+c", label: "выход"}),
 		"",
 	)
 
@@ -573,6 +572,15 @@ func (m Model) resultRecordLine(p palette) string {
 	stats := m.result
 	sep := text(p.faint).Render("  ·  ")
 
+	if stats.Chars > 0 && stats.Elapsed < minRankedRunDuration {
+		if m.hasBest {
+			return text(p.muted).Render(recordLabelText) + "  " +
+				bold(p.ink).Render(formatCPM(m.best.CPM)+" зн/мин")
+		}
+
+		return text(p.muted).Render("рекорд не записан - забег короче минуты")
+	}
+
 	switch {
 	case m.newRecord:
 		detail := "первый забег в копилке"
@@ -617,8 +625,8 @@ func (m Model) statsButtons(p palette) string {
 	}
 
 	again := zone.Mark(zoneAgain, renderButton(p, againLabel, "enter ↵", statsAgainWidth, buttonPrimary, m.hoverZone == zoneAgain))
-	menu := zone.Mark(zoneMenu, renderButton(p, "в меню", "m", statsGhostWidth, buttonGhost, m.hoverZone == zoneMenu))
-	exit := zone.Mark(zoneExit, renderButton(p, "выход", "q", statsGhostWidth, buttonGhost, m.hoverZone == zoneExit))
+	menu := zone.Mark(zoneMenu, renderButton(p, "в меню", "m", statsMenuWidth, buttonGhost, m.hoverZone == zoneMenu))
+	exit := zone.Mark(zoneExit, renderButton(p, "выход", "q/ctrl+c", statsExitWidth, buttonGhost, m.hoverZone == zoneExit))
 
 	return again + spaces(buttonGap) + menu + spaces(buttonGap) + exit
 }

@@ -18,21 +18,36 @@ const (
 	customListReserve   = 1
 )
 
+var importFormatHelp = []string{
+	"формат: UTF-8, одна фраза в строке, до 400 знаков",
+	"# комментарий, пустые строки пропускаются",
+	"пробелы схлопываются, дубли пропускаются",
+	"пример:",
+	"  # комментарий",
+	"  Моё первое предложение.",
+	"  Второе предложение!",
+}
+
 func (m Model) customScreen() string {
 	p := m.p
 
 	header := headerLines(m.width, p, renderWordmark(p), text(p.muted).Render("свои предложения"))
 
-	footer := footerLines(
-		m.width,
-		p,
-		renderHints(
-			p,
-			keyHint{key: "enter", label: "добавить"},
-			keyHint{key: "esc", label: "назад"},
-		),
-		"",
-	)
+	var hints []keyHint
+	if m.customImport {
+		hints = []keyHint{
+			{key: "enter", label: "импортировать"},
+			{key: "esc", label: "отмена"},
+		}
+	} else {
+		hints = []keyHint{
+			{key: "enter", label: "добавить"},
+			{key: "tab", label: "импорт"},
+			{key: "esc", label: "назад"},
+		}
+	}
+
+	footer := footerLines(m.width, p, renderHints(p, hints...), "")
 
 	body := m.customBody(p)
 
@@ -64,10 +79,34 @@ func (m Model) customBody(p palette) []string {
 
 	right := text(p.muted).Render(fmt.Sprintf("встроенных %d · своих %d", builtin, len(custom)))
 	head := joinSides(blockWidth, renderOverline(p, "свои предложения"), right)
-	input := m.customInputLine(p, blockWidth)
 
-	sections := [][]string{{head}, {input}}
+	sections := [][]string{{head}}
 	reserved := 3 // head, input, buttons
+
+	if m.customImport {
+		help := make([]string, 0, len(importFormatHelp))
+		for i, raw := range importFormatHelp {
+			style := text(p.muted)
+			switch i {
+			case 0:
+				style = text(p.ink)
+			case 3:
+				style = text(p.faint)
+			}
+
+			help = append(help, padLine(fitWidth(style.Render(raw), blockWidth), blockWidth))
+		}
+
+		sections = append(sections, help)
+		reserved += len(help)
+	}
+
+	placeholder := "новое предложение"
+	if m.customImport {
+		placeholder = "путь к файлу .txt"
+	}
+
+	sections = append(sections, []string{m.customInputLine(p, blockWidth, placeholder)})
 
 	if m.customNotice != "" {
 		style := text(p.accent)
@@ -93,7 +132,7 @@ func (m Model) customBody(p palette) []string {
 	return joinSections(sections, bodyHeight)
 }
 
-func (m Model) customInputLine(p palette, width int) string {
+func (m Model) customInputLine(p palette, width int, placeholderText string) string {
 	fieldWidth := width - customFieldPrefixW
 	if fieldWidth < 1 {
 		fieldWidth = 1
@@ -130,7 +169,7 @@ func (m Model) customInputLine(p palette, width int) string {
 	if len(m.customInput) == 0 {
 		avail := fieldWidth - used
 		if avail > 0 {
-			placeholder := ansi.Truncate(" новое предложение", avail, "")
+			placeholder := ansi.Truncate(" "+placeholderText, avail, "")
 			b.WriteString(placeholderStyle.Render(placeholder))
 			used += lipgloss.Width(placeholder)
 		}
@@ -184,10 +223,18 @@ func (m Model) customListLines(p palette, custom []string, width, capacity int) 
 }
 
 func (m Model) customButtons(p palette) string {
+	if m.customImport {
+		run := zone.Mark(zoneCustomImport, renderButton(p, "импортировать", "enter ↵", customImportGoWidth, buttonPrimary, m.hoverZone == zoneCustomImport))
+		cancel := zone.Mark(zoneCustomBack, renderButton(p, "отмена", "esc", customBackWidth, buttonGhost, m.hoverZone == zoneCustomBack))
+
+		return run + spaces(buttonGap) + cancel
+	}
+
 	add := zone.Mark(zoneCustomAdd, renderButton(p, "добавить", "enter ↵", customAddWidth, buttonPrimary, m.hoverZone == zoneCustomAdd))
+	importButton := zone.Mark(zoneCustomImport, renderButton(p, "импорт", "tab", customImportWidth, buttonGhost, m.hoverZone == zoneCustomImport))
 	back := zone.Mark(zoneCustomBack, renderButton(p, "назад", "esc", customBackWidth, buttonGhost, m.hoverZone == zoneCustomBack))
 
-	return add + spaces(buttonGap) + back
+	return add + spaces(buttonGap) + importButton + spaces(buttonGap) + back
 }
 
 func (m *Model) openCustom() {
@@ -199,6 +246,7 @@ func (m *Model) openCustom() {
 
 	m.screen = screenCustom
 	m.customInput = nil
+	m.customImport = false
 	m.customNotice = ""
 	m.customNoticeErr = false
 	m.hoverZone = ""
@@ -208,19 +256,43 @@ func (m *Model) openCustom() {
 func (m *Model) closeCustom() {
 	m.screen = screenHome
 	m.customInput = nil
+	m.customImport = false
 	m.customNotice = ""
 	m.customNoticeErr = false
 	m.hoverZone = ""
 	m.tickID++
 }
 
+func (m *Model) enterImport() {
+	m.customImport = true
+	m.customInput = nil
+	m.customNotice = ""
+	m.customNoticeErr = false
+	m.hoverZone = ""
+}
+
+func (m *Model) cancelImport() {
+	m.customImport = false
+	m.customInput = nil
+	m.customNotice = ""
+	m.customNoticeErr = false
+	m.hoverZone = ""
+}
+
 func (m Model) handleCustomKey(msg tea.KeyPressMsg, name string) (tea.Model, tea.Cmd) {
+	if m.customImport {
+		return m.handleImportKey(msg, name)
+	}
+
 	switch name {
 	case "esc":
 		m.closeCustom()
 		return m, nil
 	case "enter":
 		m.submitCustom()
+		return m, nil
+	case "tab":
+		m.enterImport()
 		return m, nil
 	case "backspace":
 		if len(m.customInput) > 0 {
@@ -250,6 +322,72 @@ func (m Model) handleCustomKey(msg tea.KeyPressMsg, name string) (tea.Model, tea
 	m.customNoticeErr = false
 
 	return m, nil
+}
+
+func (m Model) handleImportKey(msg tea.KeyPressMsg, name string) (tea.Model, tea.Cmd) {
+	switch name {
+	case "esc":
+		m.cancelImport()
+		return m, nil
+	case "enter":
+		m.submitImport()
+		return m, nil
+	case "backspace":
+		if len(m.customInput) > 0 {
+			m.customInput = m.customInput[:len(m.customInput)-1]
+		}
+
+		m.customNotice = ""
+		m.customNoticeErr = false
+
+		return m, nil
+	}
+
+	r, ok := singleRune(msg)
+	if !ok {
+		return m, nil
+	}
+
+	if len(m.customInput) >= sentences.MaxCustomRunes {
+		m.customNotice = "путь слишком длинный"
+		m.customNoticeErr = true
+
+		return m, nil
+	}
+
+	m.customInput = append(m.customInput, r)
+	m.customNotice = ""
+	m.customNoticeErr = false
+
+	return m, nil
+}
+
+func (m *Model) submitImport() {
+	if m.bank == nil {
+		return
+	}
+
+	result, err := m.bank.ImportFile(string(m.customInput))
+	if err != nil {
+		m.customNotice = err.Error()
+		m.customNoticeErr = true
+
+		return
+	}
+
+	m.customImport = false
+	m.customInput = nil
+	m.customNoticeErr = false
+	m.hoverZone = ""
+
+	switch {
+	case result.Added > 0 && result.Duplicates > 0:
+		m.customNotice = fmt.Sprintf("импортировано %d · дублей %d", result.Added, result.Duplicates)
+	case result.Added > 0:
+		m.customNotice = fmt.Sprintf("импортировано %d", result.Added)
+	default:
+		m.customNotice = fmt.Sprintf("новых нет · дублей %d", result.Duplicates)
+	}
 }
 
 func (m *Model) submitCustom() {

@@ -401,6 +401,299 @@ func TestCustomScreenFramesOverflowAndLongInput(t *testing.T) {
 	}
 }
 
+func clearCustomInput(t *testing.T, m Model) Model {
+	t.Helper()
+
+	for len(m.customInput) > 0 {
+		m, _ = pressKey(t, m, "backspace")
+	}
+
+	return m
+}
+
+func TestCustomImportFlow(t *testing.T) {
+	f := newFixture(t)
+	dir := filepath.Dir(f.store.Path())
+	m := f.newModel(56, 18)
+
+	m, _ = pressKey(t, m, "d")
+	requireScreen(t, m, screenCustom)
+
+	view := assertFrame(t, m, 56, 18)
+	if !containsAll(view, "импорт", "tab импорт", "enter добавить", "esc назад") {
+		t.Fatalf("custom screen missing import button or hints:\n%s", view)
+	}
+
+	// The letter ш (physical I) must stay a printable input character, not an
+	// import shortcut.
+	m = typeText(t, m, "ш")
+	if string(m.customInput) != "ш" || m.customImport {
+		t.Fatalf("typing ш in add mode produced input=%q import=%v", string(m.customInput), m.customImport)
+	}
+
+	m = clearCustomInput(t, m)
+
+	// Tab enters import mode without stealing letters from the input.
+	m, _ = pressKey(t, m, "tab")
+	requireScreen(t, m, screenCustom)
+	if !m.customImport {
+		t.Fatal("Tab did not enter import mode")
+	}
+
+	view = assertFrame(t, m, 56, 18)
+	if !containsAll(view,
+		"формат: UTF-8, одна фраза в строке, до 400 знаков",
+		"# комментарий, пустые строки пропускаются",
+		"пробелы схлопываются, дубли пропускаются",
+		"пример:",
+		"Моё первое предложение.",
+		"Второе предложение!",
+		"путь к файлу .txt",
+		"импортировать",
+		"enter ↵",
+		"отмена",
+		"esc",
+		"enter импортировать",
+		"esc отмена",
+	) {
+		t.Fatalf("import mode missing format description or controls:\n%s", view)
+	}
+
+	// Empty path is rejected.
+	m, _ = pressKey(t, m, "enter")
+	if !m.customNoticeErr || m.customNotice != sentences.ErrEmptyImportPath.Error() {
+		t.Fatalf("empty import notice = (%q, %v), want empty path error", m.customNotice, m.customNoticeErr)
+	}
+
+	view = assertFrame(t, m, 56, 18)
+	if !strings.Contains(view, "× укажи путь к файлу") {
+		t.Fatalf("empty path error missing from view:\n%s", view)
+	}
+
+	if !m.customImport {
+		t.Fatal("error left import mode")
+	}
+
+	// Missing file keeps path for editing.
+	m = typeText(t, m, "нет-такого-файла.txt")
+	m, _ = pressKey(t, m, "enter")
+	if !m.customNoticeErr || !strings.Contains(m.customNotice, "не найден") {
+		t.Fatalf("missing file notice = (%q, %v), want not found error", m.customNotice, m.customNoticeErr)
+	}
+
+	if string(m.customInput) != "нет-такого-файла.txt" {
+		t.Fatalf("missing file error cleared path: %q", string(m.customInput))
+	}
+
+	m = clearCustomInput(t, m)
+
+	// Prepare a properly formatted import file with comments, duplicates and
+	// a built-in sentence.
+	builtin := m.bank.All()[0]
+	first := "Первое импортированное предложение."
+	second := "Второе импортированное предложение!"
+	sourceDir := testTempDir(t)
+	importPath := filepath.Join(sourceDir, "import.txt")
+	source := strings.Join([]string{
+		"# файл для импорта",
+		"",
+		"  " + first + "  ",
+		builtin,
+		second,
+		first,
+	}, "\r\n") + "\r\n"
+
+	if err := os.WriteFile(importPath, []byte(source), 0o644); err != nil {
+		t.Fatalf("WriteFile import source: %v", err)
+	}
+
+	m = typeText(t, m, importPath)
+	m, _ = pressKey(t, m, "enter")
+
+	if m.customImport {
+		t.Fatal("successful import did not leave import mode")
+	}
+
+	if m.customNoticeErr || m.customNotice != "импортировано 2 · дублей 2" {
+		t.Fatalf("import notice = (%q, %v), want success with duplicates", m.customNotice, m.customNoticeErr)
+	}
+
+	if len(m.customInput) != 0 {
+		t.Fatalf("import success did not clear path input: %q", string(m.customInput))
+	}
+
+	view = assertFrame(t, m, 56, 18)
+	if !containsAll(view, "своих 2", "✓ импортировано 2 · дублей 2", first, second) {
+		t.Fatalf("custom screen after import missing notice or sentences:\n%s", view)
+	}
+
+	customData, err := os.ReadFile(filepath.Join(dir, "sentences.txt"))
+	if err != nil {
+		t.Fatalf("ReadFile sentences.txt: %v", err)
+	}
+
+	for _, want := range []string{first, second} {
+		if !strings.Contains(string(customData), want+"\n") {
+			t.Fatalf("sentences.txt missing imported %q:\n%s", want, customData)
+		}
+	}
+
+	// Re-importing the same file adds nothing and reports duplicates.
+	m, _ = pressKey(t, m, "tab")
+	if !m.customImport {
+		t.Fatal("Tab did not enter import mode")
+	}
+
+	m = typeText(t, m, importPath)
+	m, _ = pressKey(t, m, "enter")
+	if m.customNoticeErr || m.customNotice != "новых нет · дублей 4" {
+		t.Fatalf("re-import notice = (%q, %v), want duplicate-only notice", m.customNotice, m.customNoticeErr)
+	}
+
+	if m.customImport {
+		t.Fatal("duplicate-only import did not return to add mode")
+	}
+
+	// Mouse: import button enters import mode, back button cancels it, then
+	// primary import button submits.
+	m, _ = pressKey(t, m, "tab")
+	zones := viewWithZones(t, m, zoneCustomImport, zoneCustomBack)
+	before := m.View().Content
+	m, _ = updateMsg(t, m, moveZone(zones[zoneCustomBack]))
+	if m.hoverZone != zoneCustomBack {
+		t.Fatalf("hoverZone = %q, want %q", m.hoverZone, zoneCustomBack)
+	}
+
+	if after := m.View().Content; after == before {
+		t.Fatal("hovering cancel import button did not change rendered output")
+	}
+
+	m, cmd := updateMsg(t, m, clickZone(zones[zoneCustomBack]))
+	if cmd != nil {
+		t.Fatal("cancel import click returned non-nil command")
+	}
+
+	if m.customImport || m.screen != screenCustom || len(m.customInput) != 0 {
+		t.Fatalf("cancel import state = (import=%v screen=%v input=%q), want add mode", m.customImport, m.screen, string(m.customInput))
+	}
+
+	zones = viewWithZones(t, m, zoneCustomAdd, zoneCustomImport, zoneCustomBack)
+	before = m.View().Content
+	m, _ = updateMsg(t, m, moveZone(zones[zoneCustomImport]))
+	if m.hoverZone != zoneCustomImport {
+		t.Fatalf("hoverZone = %q, want %q", m.hoverZone, zoneCustomImport)
+	}
+
+	if after := m.View().Content; after == before {
+		t.Fatal("hovering import button did not change rendered output")
+	}
+
+	m, cmd = updateMsg(t, m, clickZone(zones[zoneCustomImport]))
+	if cmd != nil {
+		t.Fatal("import mode click returned non-nil command")
+	}
+
+	if !m.customImport {
+		t.Fatal("clicking import button did not enter import mode")
+	}
+
+	// Empty submit via mouse stays in import mode with an error notice.
+	zones = viewWithZones(t, m, zoneCustomImport, zoneCustomBack)
+	m, cmd = updateMsg(t, m, clickZone(zones[zoneCustomImport]))
+	if cmd != nil {
+		t.Fatal("import submit click returned non-nil command")
+	}
+
+	if !m.customImport || !m.customNoticeErr || m.customNotice != sentences.ErrEmptyImportPath.Error() {
+		t.Fatalf("mouse empty import = (import=%v notice=%q err=%v)", m.customImport, m.customNotice, m.customNoticeErr)
+	}
+
+	// Esc cancels import mode but keeps the custom screen open.
+	m, _ = pressKey(t, m, "esc")
+	if m.screen != screenCustom || m.customImport {
+		t.Fatalf("esc in import mode = (screen=%v import=%v), want custom add mode", m.screen, m.customImport)
+	}
+
+	m, _ = pressKey(t, m, "esc")
+	requireScreen(t, m, screenHome)
+}
+
+func TestCustomImportFramesAndFormatErrors(t *testing.T) {
+	sizes := [][2]int{
+		{56, 18},
+		{60, 20},
+		{80, 24},
+		{100, 32},
+		{140, 40},
+	}
+
+	for _, size := range sizes {
+		width, height := size[0], size[1]
+		f := newFixture(t)
+		m := f.newModel(width, height)
+		m, _ = pressKey(t, m, "d")
+		m, _ = pressKey(t, m, "tab")
+		requireScreen(t, m, screenCustom)
+
+		view := assertFrame(t, m, width, height)
+		if !containsAll(view,
+			"формат: UTF-8, одна фраза в строке, до 400 знаков",
+			"# комментарий, пустые строки пропускаются",
+			"пробелы схлопываются, дубли пропускаются",
+			"пример:",
+			"Моё первое предложение.",
+			"Второе предложение!",
+			"путь к файлу .txt",
+			"импортировать",
+			"отмена",
+		) {
+			t.Fatalf("%dx%d import screen missing content:\n%s", width, height, view)
+		}
+
+		longPath := strings.Repeat("очень-длинный-путь-", 8) + ".txt"
+		m = typeText(t, m, longPath)
+		assertFrame(t, m, width, height)
+
+		// A file with a too long line is rejected atomically with line number.
+		sourceDir := testTempDir(t)
+		tooLong := filepath.Join(sourceDir, "too-long.txt")
+		content := "# формат\nХорошее предложение.\n" + strings.Repeat("я", sentences.MaxCustomRunes+1) + "\n"
+		if err := os.WriteFile(tooLong, []byte(content), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		m = clearCustomInput(t, m)
+		m = typeText(t, m, tooLong)
+		m, _ = pressKey(t, m, "enter")
+		if !m.customNoticeErr || !strings.Contains(m.customNotice, "строка 3") {
+			t.Fatalf("%dx%d too-long import notice = (%q, %v), want line 3 error", width, height, m.customNotice, m.customNoticeErr)
+		}
+
+		view = assertFrame(t, m, width, height)
+		if !strings.Contains(view, "× строка 3: длиннее 400 знаков") {
+			t.Fatalf("%dx%d import error missing from view:\n%s", width, height, view)
+		}
+
+		// Valid file imports and returns to add mode.
+		valid := filepath.Join(sourceDir, "valid.txt")
+		if err := os.WriteFile(valid, []byte("Первое импортированное предложение.\nВторое импортированное предложение.\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile valid: %v", err)
+		}
+
+		m = clearCustomInput(t, m)
+		m = typeText(t, m, valid)
+		m, _ = pressKey(t, m, "enter")
+		if m.customImport || m.customNoticeErr || m.customNotice != "импортировано 2" {
+			t.Fatalf("%dx%d valid import = (import=%v notice=%q err=%v)", width, height, m.customImport, m.customNotice, m.customNoticeErr)
+		}
+
+		view = assertFrame(t, m, width, height)
+		if !containsAll(view, "✓ импортировано 2", "своих 2", "Второе импортированное предложение.") {
+			t.Fatalf("%dx%d custom screen after import:\n%s", width, height, view)
+		}
+	}
+}
+
 func TestCustomSentenceJoinsRunAfterExternalEdit(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Dir(f.store.Path())

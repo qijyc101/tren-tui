@@ -6,24 +6,31 @@ import (
 )
 
 const (
-	zoneStart      = "home.start"
-	zoneHomeStats  = "home.stats"
-	zoneHomeCustom = "home.custom"
-	zoneQuit       = "home.quit"
-	zonePause      = "run.pause"
-	zoneResume     = "pause.resume"
-	zoneFinish     = "pause.finish"
-	zoneAgain      = "stats.again"
-	zoneMenu       = "stats.menu"
-	zoneExit       = "stats.exit"
-	zoneCustomAdd  = "custom.add"
-	zoneCustomBack = "custom.back"
+	zoneStart           = "home.start"
+	zoneHomeStats       = "home.stats"
+	zoneHomeCustom      = "home.custom"
+	zoneHomeResetStats  = "home.reset.stats"
+	zoneHomeResetCustom = "home.reset.custom"
+	zoneQuit            = "home.quit"
+	zonePause           = "run.pause"
+	zoneResume          = "pause.resume"
+	zoneFinish          = "pause.finish"
+	zoneAgain           = "stats.again"
+	zoneMenu            = "stats.menu"
+	zoneExit            = "stats.exit"
+	zoneCustomAdd       = "custom.add"
+	zoneCustomImport    = "custom.import"
+	zoneCustomBack      = "custom.back"
+	zoneResetConfirm    = "reset.confirm"
+	zoneResetCancel     = "reset.cancel"
 )
 
 func (m *Model) activeZones() []string {
 	switch m.screen {
 	case screenHome:
-		return []string{zoneStart, zoneHomeStats, zoneHomeCustom, zoneQuit}
+		return []string{zoneStart, zoneHomeStats, zoneHomeCustom, zoneHomeResetStats, zoneHomeResetCustom, zoneQuit}
+	case screenResetConfirm:
+		return []string{zoneResetConfirm, zoneResetCancel}
 	case screenRun:
 		return []string{zonePause}
 	case screenPause:
@@ -31,7 +38,11 @@ func (m *Model) activeZones() []string {
 	case screenStats:
 		return []string{zoneAgain, zoneMenu, zoneExit}
 	case screenCustom:
-		return []string{zoneCustomAdd, zoneCustomBack}
+		if m.customImport {
+			return []string{zoneCustomImport, zoneCustomBack}
+		}
+
+		return []string{zoneCustomAdd, zoneCustomImport, zoneCustomBack}
 	default:
 		return nil
 	}

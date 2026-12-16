@@ -23,7 +23,7 @@ const (
 	scannerBufSize   = 64 * 1024
 	commentPrefix    = "#"
 
-	// MaxCustomRunes limits the length of a custom sentence added from the UI.
+	// MaxCustomRunes limits the length of a custom or imported sentence.
 	MaxCustomRunes = 400
 
 	customFileHeader = "# Свои предложения для тренажёра «трен».\n" +
@@ -34,12 +34,21 @@ var (
 	ErrEmptySentence     = errors.New("предложение пустое")
 	ErrSentenceTooLong   = errors.New("предложение слишком длинное")
 	ErrDuplicateSentence = errors.New("такое предложение уже есть")
+	ErrEmptyImportPath   = errors.New("укажи путь к файлу")
+	ErrNoSentencesInFile = errors.New("в файле нет предложений")
+	utf8ByteOrderMark    = []byte{0xEF, 0xBB, 0xBF}
 )
 
 // Progress is the number of completed sentences in the current corpus cycle.
 type Progress struct {
 	Completed int
 	Total     int
+}
+
+// ImportResult describes a completed import operation.
+type ImportResult struct {
+	Added      int
+	Duplicates int
 }
 
 type progressFile struct {
@@ -232,6 +241,98 @@ func (b *Bank) AddCustom(raw string) (string, error) {
 	return sentence, nil
 }
 
+// ImportFile reads a UTF-8 text file with one sentence per line and appends
+// every new unique sentence to the custom sentence file. Blank lines and lines
+// starting with "#" are ignored; internal whitespace is collapsed. A line
+// longer than MaxCustomRunes rejects the whole file before anything is added;
+// duplicates (built-in, existing custom or repeated inside the file) are
+// skipped and counted.
+func (b *Bank) ImportFile(rawPath string) (ImportResult, error) {
+	path := resolveImportPath(rawPath)
+	if path == "" {
+		return ImportResult{}, ErrEmptyImportPath
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return ImportResult{}, errors.New("файл не найден")
+		}
+
+		return ImportResult{}, fmt.Errorf("не удалось прочитать файл: %w", err)
+	}
+
+	if !utf8.Valid(data) {
+		return ImportResult{}, errors.New("файл должен быть в кодировке UTF-8")
+	}
+
+	data = bytes.TrimPrefix(data, utf8ByteOrderMark)
+
+	parsed, err := parseImportSentences(data)
+	if err != nil {
+		return ImportResult{}, err
+	}
+
+	seen := make(map[string]bool, len(b.sentences)+len(parsed))
+	for _, sentence := range b.sentences {
+		seen[sentence] = true
+	}
+
+	added := make([]string, 0, len(parsed))
+	result := ImportResult{}
+
+	for _, sentence := range parsed {
+		if seen[sentence] {
+			result.Duplicates++
+			continue
+		}
+
+		seen[sentence] = true
+		added = append(added, sentence)
+	}
+
+	if len(added) > 0 {
+		if err := b.appendCustomBatch(added); err != nil {
+			return ImportResult{}, err
+		}
+
+		b.custom = append(b.custom, added...)
+		b.rebuild()
+	}
+
+	result.Added = len(added)
+
+	return result, nil
+}
+
+// ClearCustom removes every user-added sentence and resets sentences.txt to
+// the comment header. Built-in sentences and completion progress of built-ins
+// stay untouched; progress marks of removed sentences are dropped and saved.
+func (b *Bank) ClearCustom() error {
+	if b.customPath != "" {
+		if err := os.MkdirAll(b.dir, 0o755); err != nil {
+			return fmt.Errorf("sentences: create dir %s: %w", b.dir, err)
+		}
+
+		if err := writeAtomicFile(b.customPath, []byte(customFileHeader)); err != nil {
+			return err
+		}
+	}
+
+	b.custom = nil
+	b.rebuild()
+	b.normalize()
+
+	return b.SaveProgress()
+}
+
+// ResetProgress clears all completion marks and persists the empty progress.
+func (b *Bank) ResetProgress() error {
+	b.completed = make(map[string]bool)
+
+	return b.SaveProgress()
+}
+
 // SaveProgress atomically writes the completed sentence set.
 func (b *Bank) SaveProgress() error {
 	if b.progressPath == "" {
@@ -294,7 +395,7 @@ func (b *Bank) loadCustom() error {
 		return fmt.Errorf("sentences: read %s: %w", b.customPath, err)
 	}
 
-	parsed := parseCustomLines(data)
+	parsed := parseCustomLines(bytes.TrimPrefix(data, utf8ByteOrderMark))
 	seen := make(map[string]bool, len(b.builtin)+len(parsed))
 	for _, sentence := range b.builtin {
 		seen[sentence] = true
@@ -369,6 +470,75 @@ func (b *Bank) loadProgress() error {
 		if sentence != "" {
 			b.completed[sentence] = true
 		}
+	}
+
+	return nil
+}
+
+func parseImportSentences(data []byte) ([]string, error) {
+	lines := strings.Split(string(data), "\n")
+	parsed := make([]string, 0, len(lines))
+
+	for i, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, commentPrefix) {
+			continue
+		}
+
+		normalized := Normalize(line)
+		if normalized == "" {
+			continue
+		}
+
+		if utf8.RuneCountInString(normalized) > MaxCustomRunes {
+			return nil, fmt.Errorf("строка %d: длиннее %d знаков", i+1, MaxCustomRunes)
+		}
+
+		parsed = append(parsed, normalized)
+	}
+
+	if len(parsed) == 0 {
+		return nil, ErrNoSentencesInFile
+	}
+
+	return parsed, nil
+}
+
+func resolveImportPath(raw string) string {
+	path := strings.TrimSpace(raw)
+	path = strings.Trim(path, "\"'")
+	path = os.ExpandEnv(path)
+
+	return strings.TrimSpace(path)
+}
+
+func (b *Bank) appendCustomBatch(lines []string) error {
+	if b.customPath == "" {
+		return nil
+	}
+
+	if err := os.MkdirAll(b.dir, 0o755); err != nil {
+		return fmt.Errorf("sentences: create dir %s: %w", b.dir, err)
+	}
+
+	existing, err := os.ReadFile(b.customPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("sentences: read %s: %w", b.customPath, err)
+	}
+
+	var buf bytes.Buffer
+	buf.Write(existing)
+	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+		buf.WriteByte('\n')
+	}
+
+	for _, sentence := range lines {
+		buf.WriteString(sentence)
+		buf.WriteByte('\n')
+	}
+
+	if err := writeAtomicFile(b.customPath, buf.Bytes()); err != nil {
+		return err
 	}
 
 	return nil
@@ -482,7 +652,7 @@ func writeAtomicFile(path string, payload []byte) error {
 		return fmt.Errorf("sentences: create dir %s: %w", dir, err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".progress-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".tren-*.tmp")
 	if err != nil {
 		return fmt.Errorf("sentences: create temp file: %w", err)
 	}

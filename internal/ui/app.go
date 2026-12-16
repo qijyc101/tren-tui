@@ -13,12 +13,14 @@ import (
 )
 
 const (
-	defaultWidth     = 80
-	defaultHeight    = 24
-	tickInterval     = 100 * time.Millisecond
-	backspaceHint    = "backspace отключён - просто печатай дальше"
-	saveFailedNotice = "не удалось сохранить статистику на диск"
-	windowTitle      = "трен - слепая печать"
+	defaultWidth         = 80
+	defaultHeight        = 24
+	tickInterval         = 100 * time.Millisecond
+	backspaceHint        = "backspace отключён - просто печатай дальше"
+	saveFailedNotice     = "не удалось сохранить статистику на диск"
+	shortRunNotice       = "забег короче минуты - в статистику не засчитан"
+	minRankedRunDuration = time.Minute
+	windowTitle          = "трен - слепая печать"
 )
 
 type screen uint8
@@ -29,6 +31,7 @@ const (
 	screenPause
 	screenStats
 	screenCustom
+	screenResetConfirm
 )
 
 // Config customizes the Bubble Tea model. Zero values fall back to sensible
@@ -85,8 +88,10 @@ type Model struct {
 	progressSaveFailed bool
 
 	customInput     []rune
+	customImport    bool
 	customNotice    string
 	customNoticeErr bool
+	resetTarget     resetTarget
 
 	hoverZone   string
 	lastWrong   rune
@@ -216,6 +221,8 @@ func (m Model) render() string {
 		return m.statsScreen()
 	case screenCustom:
 		return m.customScreen()
+	case screenResetConfirm:
+		return m.resetConfirmScreen()
 	default:
 		return m.homeScreen()
 	}
@@ -239,9 +246,25 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "d", "в":
 			m.openCustom()
 			return m, nil
+		case "r", "к":
+			m.openResetConfirm(resetStatistics)
+			return m, nil
+		case "u", "г":
+			m.openResetConfirm(resetCustomSentences)
+			return m, nil
 		case "q", "й":
 			return m, tea.Quit
 		}
+
+	case screenResetConfirm:
+		switch name {
+		case "esc":
+			m.cancelReset()
+		case "y", "н":
+			m.confirmReset()
+		}
+
+		return m, nil
 
 	case screenCustom:
 		return m.handleCustomKey(msg, name)
@@ -328,8 +351,31 @@ func (m *Model) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	case zoneHomeCustom:
 		m.openCustom()
 
+	case zoneHomeResetStats:
+		m.openResetConfirm(resetStatistics)
+
+	case zoneHomeResetCustom:
+		m.openResetConfirm(resetCustomSentences)
+
+	case zoneResetConfirm:
+		m.confirmReset()
+
+	case zoneResetCancel:
+		m.cancelReset()
+
 	case zoneCustomBack:
-		m.closeCustom()
+		if m.customImport {
+			m.cancelImport()
+		} else {
+			m.closeCustom()
+		}
+
+	case zoneCustomImport:
+		if m.customImport {
+			m.submitImport()
+		} else {
+			m.enterImport()
+		}
 
 	case zoneCustomAdd:
 		m.submitCustom()
@@ -436,26 +482,30 @@ func (m *Model) finishRun() {
 	m.statsFromHome = false
 	m.prevBest = m.best
 	m.prevHasBest = m.hasBest
-
-	candidate := records.FromStats(m.result, now)
-	m.newRecord = records.IsBetter(candidate, m.best, m.hasBest)
+	m.newRecord = false
 	m.notice = ""
-	if m.progressSaveFailed {
-		m.notice = saveFailedNotice
-	}
 
-	if m.newRecord {
-		m.best = candidate
-		m.hasBest = true
-	}
+	ranked := m.result.Chars > 0 && m.result.Elapsed >= minRankedRunDuration
+	if ranked {
+		candidate := records.FromStats(m.result, now)
+		m.newRecord = records.IsBetter(candidate, m.best, m.hasBest)
+		if m.newRecord {
+			m.best = candidate
+			m.hasBest = true
+		}
 
-	if m.result.Chars > 0 {
 		entry := records.RunFromStats(m.result, now)
 		entry.ErrorHeat = records.SymbolHeatFromErrors(m.heat)
 		m.history = append(m.history, entry)
 	}
 
-	if (m.newRecord || m.result.Chars > 0) && m.store != nil {
+	if m.progressSaveFailed {
+		m.notice = saveFailedNotice
+	} else if m.result.Chars > 0 && !ranked {
+		m.notice = shortRunNotice
+	}
+
+	if ranked && m.store != nil {
 		snapshot := records.Snapshot{Best: m.best, HasBest: m.hasBest, Runs: m.history}
 		if err := m.store.SaveSnapshot(snapshot); err != nil {
 			m.notice = saveFailedNotice
@@ -468,6 +518,7 @@ func (m *Model) finishRun() {
 func (m *Model) goHome() {
 	m.screen = screenHome
 	m.statsFromHome = false
+	m.notice = ""
 	m.tickID++
 	m.hoverZone = ""
 	m.lastWrong = 0

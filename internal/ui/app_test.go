@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,6 +122,8 @@ func keyMsg(key string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyEscape}
 	case "backspace":
 		return tea.KeyPressMsg{Code: tea.KeyBackspace}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
 	case "ctrl+c":
 		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 	default:
@@ -405,7 +408,7 @@ func TestPauseFreezesTimeAndFinishFromPause(t *testing.T) {
 	}
 
 	requireScreen(t, m, screenRun)
-	f.clock.Advance(5 * time.Second)
+	f.clock.Advance(50 * time.Second)
 	m = typeExpected(t, m, 3)
 
 	m, _ = pressKey(t, m, "esc")
@@ -421,12 +424,12 @@ func TestPauseFreezesTimeAndFinishFromPause(t *testing.T) {
 		t.Fatalf("result = %+v, want 8 chars and 0 errors", m.result)
 	}
 
-	if m.result.Elapsed != 15*time.Second {
-		t.Fatalf("elapsed = %v, want 15s (pause excluded)", m.result.Elapsed)
+	if m.result.Elapsed != time.Minute {
+		t.Fatalf("elapsed = %v, want 1m (pause excluded)", m.result.Elapsed)
 	}
 
-	if math.Abs(m.result.CPM-32) > 1e-9 {
-		t.Fatalf("cpm = %v, want 32", m.result.CPM)
+	if math.Abs(m.result.CPM-8) > 1e-9 {
+		t.Fatalf("cpm = %v, want 8", m.result.CPM)
 	}
 
 	if !m.newRecord || !m.hasBest {
@@ -529,14 +532,14 @@ func TestEndlessTypingAndRecords(t *testing.T) {
 		t.Fatalf("model did not load best record: hasBest=%v best=%+v", m.hasBest, m.best)
 	}
 
-	// 60 chars in 30 seconds = 120 CPM, faster than the seeded 100 CPM.
+	// 120 chars in 60 seconds = 120 CPM, faster than the seeded 100 CPM.
 	m = startRun(t, m)
-	m = typeExpected(t, m, 60)
-	f.clock.Advance(30 * time.Second)
+	m = typeExpected(t, m, 120)
+	f.clock.Advance(time.Minute)
 	m = finishViaPause(t, m)
 
-	if m.result.Chars != 60 || m.result.Errors != 0 {
-		t.Fatalf("first result = %+v, want 60 chars, 0 errors", m.result)
+	if m.result.Chars != 120 || m.result.Errors != 0 {
+		t.Fatalf("first result = %+v, want 120 chars, 0 errors", m.result)
 	}
 
 	if math.Abs(m.result.CPM-120) > 1e-9 {
@@ -561,7 +564,7 @@ func TestEndlessTypingAndRecords(t *testing.T) {
 		t.Fatalf("stored best after first run = (%+v, %v, %v), want 120 CPM", best, ok, err)
 	}
 
-	// Pressing r starts another run. This time 30 chars in 30 seconds = 60 CPM.
+	// Pressing r starts another run. This time 60 chars in 60 seconds = 60 CPM.
 	m, cmd := pressKey(t, m, "r")
 	if cmd == nil {
 		t.Fatal("r on stats did not start a new run")
@@ -569,8 +572,8 @@ func TestEndlessTypingAndRecords(t *testing.T) {
 
 	requireScreen(t, m, screenRun)
 
-	m = typeExpected(t, m, 30)
-	f.clock.Advance(30 * time.Second)
+	m = typeExpected(t, m, 60)
+	f.clock.Advance(time.Minute)
 	m = finishViaPause(t, m)
 
 	if m.newRecord {
@@ -593,6 +596,129 @@ func TestEndlessTypingAndRecords(t *testing.T) {
 	best, _, err = f.store.Load()
 	if err != nil || math.Abs(best.CPM-120) > 1e-9 {
 		t.Fatalf("stored best changed after slower run: (%+v, %v)", best, err)
+	}
+}
+
+func TestShortRunShowsResultsButIsNotCountedGlobally(t *testing.T) {
+	f := newFixture(t)
+	f.seedBest(t, records.Best{CPM: 100, Chars: 500, Errors: 10, Accuracy: 98.0})
+
+	m := startRun(t, f.newModel(56, 18))
+	m = typeExpected(t, m, 20)
+
+	expected := m.run.Expected()
+	wrong := '1'
+	if expected == wrong {
+		wrong = '2'
+	}
+
+	m, _ = pressRune(t, m, wrong)
+	f.clock.Advance(59 * time.Second)
+	m = finishViaPause(t, m)
+
+	requireScreen(t, m, screenStats)
+	if m.result.Chars != 20 || m.result.Errors != 1 || m.result.Elapsed != 59*time.Second {
+		t.Fatalf("short run result = %+v, want 20 chars, 1 error, 59s", m.result)
+	}
+
+	if m.newRecord || !m.hasBest || m.best.CPM != 100 {
+		t.Fatalf("short run changed record: new=%v has=%v best=%+v", m.newRecord, m.hasBest, m.best)
+	}
+
+	if len(m.history) != 1 || m.history[0].CPM != 100 {
+		t.Fatalf("short run changed history: %+v, want only the seeded run", m.history)
+	}
+
+	if m.notice != shortRunNotice {
+		t.Fatalf("notice = %q, want %q", m.notice, shortRunNotice)
+	}
+
+	if len(m.heat) != 1 {
+		t.Fatalf("short run heat = %v, want the run's mistake", m.heat)
+	}
+
+	view := assertFrame(t, m, 56, 18)
+	if !containsAll(view,
+		shortRunNotice,
+		"забег завершён",
+		"набрано 20",
+		"ошибки 1",
+		"время 00:59",
+		"ошибки по буквам",
+		"скорость по забегам",
+		"1 забег",
+	) {
+		t.Fatalf("short run stats view missing content:\n%s", view)
+	}
+
+	if strings.Contains(view, "новый рекорд") {
+		t.Fatalf("short run was shown as a new record:\n%s", view)
+	}
+
+	snapshot, err := f.store.LoadSnapshot()
+	if err != nil || !snapshot.HasBest || snapshot.Best.CPM != 100 || len(snapshot.Runs) != 1 {
+		t.Fatalf("stored snapshot after short run = (%+v, %v), want untouched seeded run", snapshot, err)
+	}
+
+	// The transient notice does not stick to the home screen.
+	m, _ = pressKey(t, m, "m")
+	requireScreen(t, m, screenHome)
+	if m.notice != "" {
+		t.Fatalf("home notice after short run = %q, want empty", m.notice)
+	}
+
+	if home := assertFrame(t, m, 56, 18); !containsAll(home, "100 зн/мин", "предложения  0 / 200") {
+		t.Fatalf("home view after short run changed:\n%s", home)
+	}
+
+	// A run of exactly one minute is counted in the global statistics.
+	m = startRun(t, m)
+	m = typeExpected(t, m, 10)
+	f.clock.Advance(time.Minute)
+	m = finishViaPause(t, m)
+
+	requireScreen(t, m, screenStats)
+	if m.notice != "" {
+		t.Fatalf("one-minute run notice = %q, want empty", m.notice)
+	}
+
+	if m.newRecord || !m.hasBest || m.best.CPM != 100 {
+		t.Fatalf("slow one-minute run changed record: new=%v has=%v best=%+v", m.newRecord, m.hasBest, m.best)
+	}
+
+	if len(m.history) != 2 {
+		t.Fatalf("history after one-minute run = %d, want 2 runs", len(m.history))
+	}
+
+	snapshot, err = f.store.LoadSnapshot()
+	if err != nil || !snapshot.HasBest || snapshot.Best.CPM != 100 || len(snapshot.Runs) != 2 {
+		t.Fatalf("stored snapshot after one-minute run = (%+v, %v), want 2 runs", snapshot, err)
+	}
+}
+
+func TestShortRunWithoutRecordDoesNotCreateOne(t *testing.T) {
+	f := newFixture(t)
+	m := startRun(t, f.newModel(100, 32))
+	m = typeExpected(t, m, 5)
+	f.clock.Advance(30 * time.Second)
+	m = finishViaPause(t, m)
+
+	requireScreen(t, m, screenStats)
+	if m.newRecord || m.hasBest || len(m.history) != 0 {
+		t.Fatalf("short first run created global stats: new=%v has=%v history=%d", m.newRecord, m.hasBest, len(m.history))
+	}
+
+	if m.notice != shortRunNotice {
+		t.Fatalf("notice = %q, want %q", m.notice, shortRunNotice)
+	}
+
+	view := plainView(m)
+	if !containsAll(view, "забег завершён", shortRunNotice, "рекорд не записан - забег короче минуты", "ошибки по буквам") {
+		t.Fatalf("short run without record view missing content:\n%s", view)
+	}
+
+	if _, ok, err := f.store.Load(); err != nil || ok {
+		t.Fatalf("store.Load() after short run = (ok=%v, err=%v), want missing record", ok, err)
 	}
 }
 
@@ -680,7 +806,7 @@ func TestCorruptRecordIsIgnored(t *testing.T) {
 
 	m = startRun(t, m)
 	m = typeExpected(t, m, 5)
-	f.clock.Advance(10 * time.Second)
+	f.clock.Advance(time.Minute)
 	m = finishViaPause(t, m)
 
 	if !m.newRecord || !m.hasBest {
@@ -703,7 +829,7 @@ func TestSaveFailureIsShown(t *testing.T) {
 
 	m := startRun(t, f.newModel(100, 32))
 	m = typeExpected(t, m, 5)
-	f.clock.Advance(10 * time.Second)
+	f.clock.Advance(time.Minute)
 	m = finishViaPause(t, m)
 
 	if !m.newRecord || !m.hasBest {

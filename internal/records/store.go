@@ -187,6 +187,21 @@ func (s *Store) SaveSnapshot(snapshot Snapshot) error {
 	return nil
 }
 
+// Reset deletes the record file, clearing the personal best and run history.
+// A missing file is not an error.
+func (s *Store) Reset() error {
+	err := os.Remove(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("records: remove %s: %w", s.path, err)
+	}
+
+	return nil
+}
+
 func (s *Store) writeAtomic(payload []byte) error {
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

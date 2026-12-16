@@ -208,6 +208,40 @@ func TestSnapshotRejectsInvalidHeat(t *testing.T) {
 	}
 }
 
+func TestStoreReset(t *testing.T) {
+	t.Parallel()
+
+	store := NewStore(filepath.Join(t.TempDir(), "nested", "records.json"))
+	if err := store.Reset(); err != nil {
+		t.Fatalf("Reset() on missing file error = %v", err)
+	}
+
+	if err := store.SaveSnapshot(Snapshot{
+		Best:    sampleBest(150),
+		HasBest: true,
+		Runs:    []Run{sampleRun(100, 100, 2)},
+	}); err != nil {
+		t.Fatalf("SaveSnapshot() error = %v", err)
+	}
+
+	if err := store.Reset(); err != nil {
+		t.Fatalf("Reset() error = %v", err)
+	}
+
+	snapshot, err := store.LoadSnapshot()
+	if err != nil {
+		t.Fatalf("LoadSnapshot() after Reset() error = %v", err)
+	}
+
+	if snapshot.HasBest || len(snapshot.Runs) != 0 {
+		t.Fatalf("snapshot after Reset() = %+v, want empty", snapshot)
+	}
+
+	if _, ok, err := store.Load(); err != nil || ok {
+		t.Fatalf("Load() after Reset() = (ok=%v, err=%v), want missing record", ok, err)
+	}
+}
+
 func TestSummarize(t *testing.T) {
 	t.Parallel()
 
