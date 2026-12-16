@@ -1,0 +1,6 @@
+/tren
+/tren.exe
+/bin/
+/dist/
+*.test
+coverage.out
