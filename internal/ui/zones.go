@@ -11,6 +11,7 @@ const (
 	zoneHomeCustom      = "home.custom"
 	zoneHomeResetStats  = "home.reset.stats"
 	zoneHomeResetCustom = "home.reset.custom"
+	zoneHomeMode        = "home.mode"
 	zoneQuit            = "home.quit"
 	zonePause           = "run.pause"
 	zoneResume          = "pause.resume"
@@ -23,29 +24,36 @@ const (
 	zoneCustomBack      = "custom.back"
 	zoneResetConfirm    = "reset.confirm"
 	zoneResetCancel     = "reset.cancel"
+	zoneToastClose      = "toast.close"
 )
 
 func (m *Model) activeZones() []string {
+	var ids []string
+
 	switch m.screen {
 	case screenHome:
-		return []string{zoneStart, zoneHomeStats, zoneHomeCustom, zoneHomeResetStats, zoneHomeResetCustom, zoneQuit}
+		ids = []string{zoneStart, zoneHomeStats, zoneHomeCustom, zoneHomeResetStats, zoneHomeResetCustom, zoneHomeMode, zoneQuit}
 	case screenResetConfirm:
-		return []string{zoneResetConfirm, zoneResetCancel}
+		ids = []string{zoneResetConfirm, zoneResetCancel}
 	case screenRun:
-		return []string{zonePause}
+		ids = []string{zonePause}
 	case screenPause:
-		return []string{zoneResume, zoneFinish}
+		ids = []string{zoneResume, zoneFinish}
 	case screenStats:
-		return []string{zoneAgain, zoneMenu, zoneExit}
+		ids = []string{zoneAgain, zoneMenu, zoneExit}
 	case screenCustom:
 		if m.customImport {
-			return []string{zoneCustomImport, zoneCustomBack}
+			ids = []string{zoneCustomImport, zoneCustomBack}
+		} else {
+			ids = []string{zoneCustomAdd, zoneCustomImport, zoneCustomBack}
 		}
-
-		return []string{zoneCustomAdd, zoneCustomImport, zoneCustomBack}
-	default:
-		return nil
 	}
+
+	if m.toastVisible() {
+		ids = append(ids, zoneToastClose)
+	}
+
+	return ids
 }
 
 func (m *Model) updateHover(msg tea.MouseMsg) {

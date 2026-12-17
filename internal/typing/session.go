@@ -12,7 +12,46 @@ const (
 	// OtherSymbol is the key used in SymbolErrors for punctuation, digits and
 	// other non-letter, non-space expected characters.
 	OtherSymbol rune = 0
+
+	modeTapeName      = "tape"
+	modeMultilineName = "multiline"
 )
+
+// Mode selects how a run is displayed and how wrong keystrokes are handled.
+type Mode uint8
+
+const (
+	// ModeTape is the strict single-line moving tape: a wrong rune only counts
+	// as a mistake and never moves the cursor.
+	ModeTape Mode = iota
+	// ModeMultiline wraps the text across lines and inserts a wrong rune at
+	// the cursor; it has to be erased with Backspace before typing continues.
+	ModeMultiline
+)
+
+// String returns the stable settings-file name of the mode.
+func (m Mode) String() string {
+	switch m {
+	case ModeTape:
+		return modeTapeName
+	case ModeMultiline:
+		return modeMultilineName
+	default:
+		return "unknown"
+	}
+}
+
+// ParseMode parses a mode name stored in settings.
+func ParseMode(value string) (Mode, bool) {
+	switch value {
+	case modeTapeName:
+		return ModeTape, true
+	case modeMultilineName:
+		return ModeMultiline, true
+	default:
+		return ModeTape, false
+	}
+}
 
 // State describes the lifecycle of a typing run.
 type State uint8
@@ -49,11 +88,14 @@ type CompletionEvent struct {
 	CycleReset bool
 }
 
-// Session holds a single endless run. Input is strict: a wrong rune counts as an
-// error and never advances the cursor; pauses are excluded from elapsed time.
+// Session holds a single endless run. In tape mode input is strict: a wrong
+// rune counts as an error and never advances the cursor. In multiline mode a
+// wrong rune is inserted at the cursor and has to be erased with Backspace
+// before typing can continue. Pauses are excluded from elapsed time.
 type Session struct {
 	source      *stream
 	now         func() time.Time
+	mode        Mode
 	state       State
 	pos         int
 	errors      int
@@ -61,6 +103,9 @@ type Session struct {
 	pausedAt    time.Time
 	pausedTotal time.Duration
 	finishedAt  time.Time
+
+	pendingWrong rune
+	hasPending   bool
 
 	symbolErrors map[rune]int
 	events       []CompletionEvent
@@ -72,10 +117,16 @@ func NewSession(seed uint64, now func() time.Time) *Session {
 	return NewSessionWithProgress(seed, now, nil, nil)
 }
 
-// NewSessionWithProgress creates a session over the given sentence pool,
-// skipping sentences marked in completed. The completed set is copied, so
+// NewSessionWithProgress creates a strict tape session over the given sentence
+// pool, skipping sentences marked in completed. The completed set is copied, so
 // callers keep ownership of their map.
 func NewSessionWithProgress(seed uint64, now func() time.Time, sentences []string, completed map[string]bool) *Session {
+	return NewSessionWithMode(seed, now, sentences, completed, ModeTape)
+}
+
+// NewSessionWithMode creates a session over the given sentence pool in the
+// requested input mode.
+func NewSessionWithMode(seed uint64, now func() time.Time, sentences []string, completed map[string]bool, mode Mode) *Session {
 	if now == nil {
 		now = time.Now
 	}
@@ -85,12 +136,18 @@ func NewSessionWithProgress(seed uint64, now func() time.Time, sentences []strin
 	session := &Session{
 		source:       newStream(rng, sentences, completed),
 		now:          now,
+		mode:         mode,
 		state:        StateRunning,
 		startedAt:    now(),
 		symbolErrors: make(map[rune]int),
 	}
 
 	return session
+}
+
+// Mode returns the input mode of the session.
+func (s *Session) Mode() Mode {
+	return s.mode
 }
 
 // State returns the current session state.
@@ -118,9 +175,15 @@ func (s *Session) RuneAt(index int) rune {
 	return s.source.at(index)
 }
 
-// TypeRune feeds a single printable rune into the session.
+// TypeRune feeds a single printable rune into the session. In multiline mode a
+// wrong rune is inserted and kept as a pending mistake; all printable input is
+// ignored until Backspace erases it.
 func (s *Session) TypeRune(r rune) Outcome {
 	if s.state != StateRunning {
+		return OutcomeIgnored
+	}
+
+	if s.mode == ModeMultiline && s.hasPending {
 		return OutcomeIgnored
 	}
 
@@ -137,7 +200,31 @@ func (s *Session) TypeRune(r rune) Outcome {
 	s.errors++
 	s.symbolErrors[symbolKey(expected)]++
 
+	if s.mode == ModeMultiline {
+		s.pendingWrong = r
+		s.hasPending = true
+	}
+
 	return OutcomeMistake
+}
+
+// PendingMistake returns the wrongly inserted rune that has to be erased with
+// Backspace. It is only present in multiline mode.
+func (s *Session) PendingMistake() (rune, bool) {
+	return s.pendingWrong, s.hasPending
+}
+
+// Backspace erases a wrongly inserted rune in multiline mode. It returns false
+// in tape mode, when nothing is inserted, or when the session is not running.
+func (s *Session) Backspace() bool {
+	if s.state != StateRunning || s.mode != ModeMultiline || !s.hasPending {
+		return false
+	}
+
+	s.pendingWrong = 0
+	s.hasPending = false
+
+	return true
 }
 
 // DrainEvents returns sentence completion events accumulated since the last

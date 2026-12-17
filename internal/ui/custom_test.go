@@ -80,7 +80,7 @@ func TestSentenceCompletionProgressAcrossRuns(t *testing.T) {
 
 	m = typeExpected(t, m, 2)
 	m = finishViaPause(t, m)
-	m, _ = pressKey(t, m, "m")
+	m, _ = pressKey(t, m, "esc")
 	requireScreen(t, m, screenHome)
 
 	homeView := plainView(m)
@@ -160,7 +160,7 @@ func TestAllSentencesCompletedResetsCounter(t *testing.T) {
 	}
 
 	m = finishViaPause(t, m)
-	m, _ = pressKey(t, m, "m")
+	m, _ = pressKey(t, m, "esc")
 	homeView := plainView(m)
 	if !containsAll(homeView, "предложения", "0 / 200") {
 		t.Fatalf("home progress after reset:\n%s", homeView)

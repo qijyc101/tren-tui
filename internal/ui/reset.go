@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	zone "github.com/lrstanley/bubblezone/v2"
 
@@ -15,6 +16,9 @@ const (
 	resetCardInset    = 4
 	resetCardChrome   = 6
 	resetFailedNotice = "не удалось сбросить данные"
+
+	resetStatisticsToast = "статистика сброшена"
+	resetCustomToast     = "свои предложения удалены"
 )
 
 type resetTarget uint8
@@ -82,6 +86,7 @@ func (m Model) resetConfirmCard() []string {
 }
 
 func (m *Model) openResetConfirm(target resetTarget) {
+	m.dismissToast()
 	m.resetTarget = target
 	m.screen = screenResetConfirm
 	m.hoverZone = ""
@@ -94,10 +99,12 @@ func (m *Model) cancelReset() {
 	m.tickID++
 }
 
-func (m *Model) confirmReset() {
+func (m *Model) confirmReset() tea.Cmd {
 	failed := false
+	message := resetStatisticsToast
 	if m.resetTarget == resetCustomSentences {
 		failed = m.resetCustomSentences()
+		message = resetCustomToast
 	} else {
 		failed = m.resetStatistics()
 	}
@@ -105,12 +112,13 @@ func (m *Model) confirmReset() {
 	m.hoverZone = ""
 	m.tickID++
 	m.screen = screenHome
+	m.notice = ""
 
 	if failed {
-		m.notice = resetFailedNotice
-	} else {
-		m.notice = ""
+		return m.showToast(resetFailedNotice, toastError)
 	}
+
+	return m.showToast(message, toastSuccess)
 }
 
 func (m *Model) resetStatistics() bool {

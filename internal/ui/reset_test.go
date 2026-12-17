@@ -161,8 +161,15 @@ func TestResetStatisticsKeyboardAndPersistence(t *testing.T) {
 	// confirms the reset.
 	m, _ = pressKey(t, m, "к")
 	requireScreen(t, m, screenResetConfirm)
-	m, _ = pressKey(t, m, "н")
+	m, cmd := pressKey(t, m, "н")
+	if cmd == nil {
+		t.Fatal("statistics reset confirmation returned nil toast timer command")
+	}
+
 	requireScreen(t, m, screenHome)
+	if !m.toast.active || m.toast.kind != toastSuccess || m.toast.message != resetStatisticsToast {
+		t.Fatalf("toast after statistics reset = %+v, want success %q", m.toast, resetStatisticsToast)
+	}
 
 	if m.hasBest || len(m.history) != 0 || m.bank.Progress().Completed != 0 {
 		t.Fatalf("statistics reset state: hasBest=%v history=%d progress=%+v", m.hasBest, len(m.history), m.bank.Progress())
@@ -264,8 +271,15 @@ func TestResetCustomSentencesKeyboardAndPersistence(t *testing.T) {
 	// Cyrillic г (physical U) opens the dialog and Cyrillic н confirms.
 	m, _ = pressKey(t, m, "г")
 	requireScreen(t, m, screenResetConfirm)
-	m, _ = pressKey(t, m, "н")
+	m, cmd := pressKey(t, m, "н")
+	if cmd == nil {
+		t.Fatal("custom reset confirmation returned nil toast timer command")
+	}
+
 	requireScreen(t, m, screenHome)
+	if !m.toast.active || m.toast.kind != toastSuccess || m.toast.message != resetCustomToast {
+		t.Fatalf("toast after custom reset = %+v, want success %q", m.toast, resetCustomToast)
+	}
 
 	if len(m.bank.Custom()) != 0 {
 		t.Fatalf("custom sentences after reset = %q, want empty", m.bank.Custom())
@@ -410,11 +424,15 @@ func TestResetConfirmationMouseFlow(t *testing.T) {
 	}
 
 	m, cmd = updateMsg(t, m, clickZone(zones[zoneResetConfirm]))
-	if cmd != nil {
-		t.Fatal("custom confirm click returned non-nil command")
+	if cmd == nil {
+		t.Fatal("custom confirm click returned nil toast timer command")
 	}
 
 	requireScreen(t, m, screenHome)
+	if !m.toast.active || m.toast.kind != toastSuccess || m.toast.message != resetCustomToast {
+		t.Fatalf("toast after custom reset = %+v, want success %q", m.toast, resetCustomToast)
+	}
+
 	if len(m.bank.Custom()) != 0 || !m.hasBest || len(m.history) != 2 || m.bank.Progress().Completed != 1 {
 		t.Fatalf("custom confirm click state: custom=%q hasBest=%v history=%d progress=%+v",
 			m.bank.Custom(), m.hasBest, len(m.history), m.bank.Progress())
@@ -427,11 +445,15 @@ func TestResetConfirmationMouseFlow(t *testing.T) {
 
 	zones = viewWithZones(t, m, zoneResetConfirm, zoneResetCancel)
 	m, cmd = updateMsg(t, m, clickZone(zones[zoneResetConfirm]))
-	if cmd != nil {
-		t.Fatal("statistics confirm click returned non-nil command")
+	if cmd == nil {
+		t.Fatal("statistics confirm click returned nil toast timer command")
 	}
 
 	requireScreen(t, m, screenHome)
+	if !m.toast.active || m.toast.kind != toastSuccess || m.toast.message != resetStatisticsToast {
+		t.Fatalf("toast after statistics reset = %+v, want success %q", m.toast, resetStatisticsToast)
+	}
+
 	if m.hasBest || len(m.history) != 0 || m.bank.Progress().Completed != 0 || len(m.bank.Custom()) != 0 {
 		t.Fatalf("statistics confirm click state: hasBest=%v history=%d progress=%+v custom=%q",
 			m.hasBest, len(m.history), m.bank.Progress(), m.bank.Custom())
@@ -492,7 +514,7 @@ func TestResetConfirmDialogFrames(t *testing.T) {
 	}
 }
 
-func TestResetFailureShowsNoticeOnHome(t *testing.T) {
+func TestResetFailureShowsErrorToastOnHome(t *testing.T) {
 	f := newFixture(t)
 
 	// Make records.Reset() fail: point the store at a non-empty directory.
@@ -506,15 +528,22 @@ func TestResetFailureShowsNoticeOnHome(t *testing.T) {
 	m := f.newModel(80, 24)
 	m, _ = pressKey(t, m, "r")
 	requireScreen(t, m, screenResetConfirm)
-	m, _ = pressKey(t, m, "y")
-	requireScreen(t, m, screenHome)
+	m, cmd := pressKey(t, m, "y")
+	if cmd == nil {
+		t.Fatal("reset confirm returned nil toast timer command")
+	}
 
-	if m.notice != resetFailedNotice {
-		t.Fatalf("notice = %q, want %q", m.notice, resetFailedNotice)
+	requireScreen(t, m, screenHome)
+	if !m.toast.active || m.toast.kind != toastError || m.toast.message != resetFailedNotice {
+		t.Fatalf("toast = %+v, want error %q", m.toast, resetFailedNotice)
+	}
+
+	if m.notice != "" {
+		t.Fatalf("inline notice = %q, want empty (error shown as toast)", m.notice)
 	}
 
 	view := assertFrame(t, m, 80, 24)
-	if !strings.Contains(view, "! "+resetFailedNotice) {
-		t.Fatalf("home view missing reset failure notice:\n%s", view)
+	if !containsAll(view, resetFailedNotice, "✕") {
+		t.Fatalf("home view missing error toast:\n%s", view)
 	}
 }

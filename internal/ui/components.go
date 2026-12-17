@@ -10,11 +10,12 @@ const (
 	homeStartWidth  = 46
 	homeStatsWidth  = 16
 	homeCustomWidth = 16
+	homeModeWidth   = 26
 	homeQuitWidth   = 16
 	pauseWidth      = 13
 
 	statsAgainWidth     = 22
-	statsMenuWidth      = 10
+	statsMenuWidth      = 12
 	statsExitWidth      = 16
 	customAddWidth      = 20
 	customImportWidth   = 14

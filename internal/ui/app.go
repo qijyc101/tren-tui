@@ -9,18 +9,21 @@ import (
 
 	"tren-tui/internal/records"
 	"tren-tui/internal/sentences"
+	"tren-tui/internal/settings"
 	"tren-tui/internal/typing"
 )
 
 const (
-	defaultWidth         = 80
-	defaultHeight        = 24
-	tickInterval         = 100 * time.Millisecond
-	backspaceHint        = "backspace отключён - просто печатай дальше"
-	saveFailedNotice     = "не удалось сохранить статистику на диск"
-	shortRunNotice       = "забег короче минуты - в статистику не засчитан"
-	minRankedRunDuration = time.Minute
-	windowTitle          = "трен - слепая печать"
+	defaultWidth           = 80
+	defaultHeight          = 24
+	tickInterval           = 100 * time.Millisecond
+	backspaceHint          = "backspace отключён - просто печатай дальше"
+	multilineBackspaceHint = "backspace стирает только ошибочный символ"
+	modeSaveFailedNotice   = "не удалось сохранить режим"
+	saveFailedNotice       = "не удалось сохранить статистику на диск"
+	shortRunNotice         = "забег короче минуты - в статистику не засчитан"
+	minRankedRunDuration   = time.Minute
+	windowTitle            = "трен - слепая печать"
 )
 
 type screen uint8
@@ -39,6 +42,7 @@ const (
 type Config struct {
 	Store    *records.Store
 	Bank     *sentences.Bank
+	Settings *settings.Store
 	Clock    func() time.Time
 	NextSeed func() uint64
 	Width    int
@@ -68,6 +72,8 @@ type Model struct {
 	nextSeed func() uint64
 	store    *records.Store
 	bank     *sentences.Bank
+	settings *settings.Store
+	mode     typing.Mode
 
 	best    records.Best
 	hasBest bool
@@ -92,6 +98,9 @@ type Model struct {
 	customNotice    string
 	customNoticeErr bool
 	resetTarget     resetTarget
+
+	toast    toastState
+	toastSeq int
 
 	hoverZone   string
 	lastWrong   rune
@@ -142,6 +151,7 @@ func NewModel(cfg Config) Model {
 		nextSeed: nextSeed,
 		store:    cfg.Store,
 		bank:     bank,
+		settings: cfg.Settings,
 	}
 
 	if cfg.Store != nil {
@@ -149,6 +159,12 @@ func NewModel(cfg Config) Model {
 			model.best = snapshot.Best
 			model.hasBest = true
 			model.history = snapshot.Runs
+		}
+	}
+
+	if cfg.Settings != nil {
+		if mode, err := cfg.Settings.LoadMode(); err == nil {
+			model.mode = mode
 		}
 	}
 
@@ -178,6 +194,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		if m.screen == screenRun && m.run != nil && msg.runID == m.runID && msg.tickID == m.tickID {
 			return m, tickCmd(m.runID, m.tickID)
+		}
+
+		return m, nil
+
+	case toastExpireMsg:
+		if m.toast.active && msg.id == m.toast.id {
+			m.dismissToast()
 		}
 
 		return m, nil
@@ -212,20 +235,28 @@ func (m Model) render() string {
 		return m.tooSmallScreen()
 	}
 
+	var content string
+
 	switch m.screen {
 	case screenRun:
-		return m.runScreen(m.p, true)
+		content = m.runScreen(m.p, true)
 	case screenPause:
-		return m.pauseScreen()
+		content = m.pauseScreen()
 	case screenStats:
-		return m.statsScreen()
+		content = m.statsScreen()
 	case screenCustom:
-		return m.customScreen()
+		content = m.customScreen()
 	case screenResetConfirm:
-		return m.resetConfirmScreen()
+		content = m.resetConfirmScreen()
 	default:
-		return m.homeScreen()
+		content = m.homeScreen()
 	}
+
+	if m.toastVisible() {
+		return m.overlayToast(content)
+	}
+
+	return content
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -252,6 +283,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "u", "г":
 			m.openResetConfirm(resetCustomSentences)
 			return m, nil
+		case "m", "ь":
+			m.toggleMode()
+			return m, nil
 		case "q", "й":
 			return m, tea.Quit
 		}
@@ -261,7 +295,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.cancelReset()
 		case "y", "н":
-			m.confirmReset()
+			return m, m.confirmReset()
 		}
 
 		return m, nil
@@ -287,7 +321,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "enter", "r", "к":
 			cmd := m.startRun()
 			return m, cmd
-		case "m", "ь", "esc":
+		case "esc":
 			m.goHome()
 			return m, nil
 		case "q", "й":
@@ -299,20 +333,21 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleRunKey(msg tea.KeyPressMsg, name string) (tea.Model, tea.Cmd) {
+	if m.run == nil {
+		return m, nil
+	}
+
 	switch name {
 	case "esc":
 		m.pauseRun()
 		return m, nil
 	case "backspace":
-		m.lastWrong = 0
-		m.latinStreak = 0
-		m.hint = backspaceHint
-
+		m.handleRunBackspace()
 		return m, nil
 	}
 
 	r, ok := singleRune(msg)
-	if !ok || m.run == nil {
+	if !ok {
 		return m, nil
 	}
 
@@ -330,9 +365,35 @@ func (m Model) handleRunKey(msg tea.KeyPressMsg, name string) (tea.Model, tea.Cm
 		} else {
 			m.latinStreak = 0
 		}
+	case typing.OutcomeIgnored:
+		// In multiline mode typing is blocked while the inserted mistake is
+		// waiting for Backspace; keep the mistake feedback visible.
 	}
 
 	return m, nil
+}
+
+func (m *Model) handleRunBackspace() {
+	if m.run == nil {
+		return
+	}
+
+	if m.run.Mode() == typing.ModeMultiline {
+		m.lastWrong = 0
+		if m.run.Backspace() {
+			m.hint = ""
+
+			return
+		}
+
+		m.hint = multilineBackspaceHint
+
+		return
+	}
+
+	m.lastWrong = 0
+	m.latinStreak = 0
+	m.hint = backspaceHint
 }
 
 func (m *Model) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
@@ -357,11 +418,18 @@ func (m *Model) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	case zoneHomeResetCustom:
 		m.openResetConfirm(resetCustomSentences)
 
+	case zoneHomeMode:
+		m.toggleMode()
+
 	case zoneResetConfirm:
-		m.confirmReset()
+		return *m, m.confirmReset()
 
 	case zoneResetCancel:
 		m.cancelReset()
+
+	case zoneToastClose:
+		m.dismissToast()
+		return *m, nil
 
 	case zoneCustomBack:
 		if m.customImport {
@@ -414,6 +482,7 @@ func (m *Model) zoneAt(msg tea.MouseMsg) string {
 func (m *Model) startRun() tea.Cmd {
 	m.notice = ""
 	m.progressSaveFailed = false
+	m.dismissToast()
 
 	if m.bank != nil {
 		_ = m.bank.ReloadCustom()
@@ -422,7 +491,7 @@ func (m *Model) startRun() tea.Cmd {
 
 	sentencesPool := m.bank.All()
 	completed := m.bank.CompletedCopy()
-	m.run = typing.NewSessionWithProgress(m.nextSeed(), m.clock, sentencesPool, completed)
+	m.run = typing.NewSessionWithMode(m.nextSeed(), m.clock, sentencesPool, completed, m.mode)
 	m.screen = screenRun
 	m.runID++
 	m.tickID++
@@ -438,6 +507,28 @@ func (m *Model) startRun() tea.Cmd {
 	m.prevHasBest = false
 
 	return tickCmd(m.runID, m.tickID)
+}
+
+func (m *Model) toggleMode() {
+	if m.mode == typing.ModeTape {
+		m.mode = typing.ModeMultiline
+	} else {
+		m.mode = typing.ModeTape
+	}
+
+	if m.settings == nil {
+		return
+	}
+
+	if err := m.settings.SaveMode(m.mode); err != nil {
+		m.notice = modeSaveFailedNotice
+
+		return
+	}
+
+	if m.notice == modeSaveFailedNotice {
+		m.notice = ""
+	}
 }
 
 func (m *Model) pauseRun() {
@@ -532,6 +623,7 @@ func (m *Model) openProgress() {
 	m.notice = ""
 	m.hoverZone = ""
 	m.tickID++
+	m.dismissToast()
 }
 
 func (m *Model) consumeSentenceEvents() {

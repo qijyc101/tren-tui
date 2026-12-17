@@ -470,6 +470,260 @@ func TestPartialSentenceDoesNotComplete(t *testing.T) {
 	}
 }
 
+func TestModeNamesRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		mode Mode
+		name string
+	}{
+		{mode: ModeTape, name: "tape"},
+		{mode: ModeMultiline, name: "multiline"},
+	}
+
+	for _, tc := range cases {
+		if got := tc.mode.String(); got != tc.name {
+			t.Errorf("Mode(%d).String() = %q, want %q", tc.mode, got, tc.name)
+		}
+
+		parsed, ok := ParseMode(tc.name)
+		if !ok || parsed != tc.mode {
+			t.Errorf("ParseMode(%q) = (%v, %v), want (%v, true)", tc.name, parsed, ok, tc.mode)
+		}
+	}
+
+	if _, ok := ParseMode("columns"); ok {
+		t.Error("ParseMode accepted an unknown mode")
+	}
+
+	if got := Mode(99).String(); got != "unknown" {
+		t.Errorf("unknown Mode.String() = %q, want unknown", got)
+	}
+}
+
+func TestTapeModeBackspaceAndPendingAreInactive(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	session := NewSessionWithMode(42, clock.Now, nil, nil, ModeTape)
+	if session.Mode() != ModeTape {
+		t.Fatalf("Mode() = %v, want tape", session.Mode())
+	}
+
+	expected := session.Expected()
+	if outcome := session.TypeRune(wrongRune(expected)); outcome != OutcomeMistake {
+		t.Fatalf("wrong rune outcome = %v, want mistake", outcome)
+	}
+
+	if _, pending := session.PendingMistake(); pending {
+		t.Fatal("tape mode reported a pending mistake")
+	}
+
+	if session.Backspace() {
+		t.Fatal("tape mode erased a mistake with Backspace")
+	}
+
+	if session.Cursor() != 0 || session.Stats().Errors != 1 {
+		t.Fatalf("tape mode mistake state changed: cursor=%d stats=%+v", session.Cursor(), session.Stats())
+	}
+
+	if outcome := session.TypeRune(expected); outcome != OutcomeAccepted {
+		t.Fatalf("typing expected rune after mistake = %v, want accepted", outcome)
+	}
+}
+
+func TestMultilineInsertsMistakeAndRequiresBackspace(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	session := NewSessionWithMode(42, clock.Now, []string{"Первое предложение.", "Второе предложение."}, nil, ModeMultiline)
+	if session.Mode() != ModeMultiline {
+		t.Fatalf("Mode() = %v, want multiline", session.Mode())
+	}
+
+	expected := session.Expected()
+	wrong := wrongRune(expected)
+	if outcome := session.TypeRune(wrong); outcome != OutcomeMistake {
+		t.Fatalf("wrong rune outcome = %v, want mistake", outcome)
+	}
+
+	pending, ok := session.PendingMistake()
+	if !ok || pending != wrong {
+		t.Fatalf("PendingMistake() = (%q, %v), want (%q, true)", pending, ok, wrong)
+	}
+
+	if session.Cursor() != 0 {
+		t.Fatalf("cursor moved after inserted mistake: %d", session.Cursor())
+	}
+
+	stats := session.Stats()
+	if stats.Chars != 0 || stats.Errors != 1 || stats.Accuracy != 0 {
+		t.Fatalf("stats after inserted mistake = %+v, want 0 chars, 1 error, 0%% accuracy", stats)
+	}
+
+	// Nothing advances until the inserted rune is erased, even the expected rune.
+	if outcome := session.TypeRune(expected); outcome != OutcomeIgnored {
+		t.Fatalf("expected rune while mistake is pending outcome = %v, want ignored", outcome)
+	}
+
+	if outcome := session.TypeRune('?'); outcome != OutcomeIgnored {
+		t.Fatalf("second printable rune while mistake is pending outcome = %v, want ignored", outcome)
+	}
+
+	if session.Cursor() != 0 || session.Stats().Errors != 1 {
+		t.Fatalf("blocked input changed state: cursor=%d stats=%+v", session.Cursor(), session.Stats())
+	}
+
+	if pending, ok := session.PendingMistake(); !ok || pending != wrong {
+		t.Fatalf("pending mistake changed after blocked input: (%q, %v)", pending, ok)
+	}
+
+	if !session.Backspace() {
+		t.Fatal("Backspace() = false, want pending mistake erased")
+	}
+
+	if _, ok := session.PendingMistake(); ok {
+		t.Fatal("pending mistake still present after Backspace")
+	}
+
+	if session.Backspace() {
+		t.Fatal("second Backspace() erased something")
+	}
+
+	if session.Cursor() != 0 || session.Stats().Errors != 1 || session.Stats().Chars != 0 {
+		t.Fatalf("Backspace changed counters: cursor=%d stats=%+v", session.Cursor(), session.Stats())
+	}
+
+	if outcome := session.TypeRune(expected); outcome != OutcomeAccepted {
+		t.Fatalf("expected rune after Backspace outcome = %v, want accepted", outcome)
+	}
+
+	stats = session.Stats()
+	if session.Cursor() != 1 || stats.Chars != 1 || stats.Errors != 1 {
+		t.Fatalf("after correction: cursor=%d stats=%+v, want cursor 1, 1 char, 1 error", session.Cursor(), stats)
+	}
+
+	if math.Abs(stats.Accuracy-50) > 1e-9 {
+		t.Fatalf("accuracy after correction = %v, want 50", stats.Accuracy)
+	}
+
+	errors := session.SymbolErrors()
+	if got := errors[symbolKey(expected)]; got != 1 || len(errors) != 1 {
+		t.Fatalf("SymbolErrors() = %v, want one error for expected symbol", errors)
+	}
+}
+
+func TestMultilineSpaceMistakeCanBeErased(t *testing.T) {
+	t.Parallel()
+
+	session := NewSessionWithMode(7, newTestClock().Now, []string{"Абв."}, nil, ModeMultiline)
+	expected := session.Expected()
+	if expected == ' ' {
+		t.Fatal("test premise broken: first rune is a space")
+	}
+
+	if outcome := session.TypeRune(' '); outcome != OutcomeMistake {
+		t.Fatalf("space mistake outcome = %v, want mistake", outcome)
+	}
+
+	pending, ok := session.PendingMistake()
+	if !ok || pending != ' ' {
+		t.Fatalf("PendingMistake() = (%q, %v), want space pending", pending, ok)
+	}
+
+	if !session.Backspace() {
+		t.Fatal("Backspace() did not erase the inserted space")
+	}
+
+	if outcome := session.TypeRune(expected); outcome != OutcomeAccepted {
+		t.Fatalf("expected rune after erasing space outcome = %v, want accepted", outcome)
+	}
+}
+
+func TestMultilinePauseKeepsPendingMistake(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	session := NewSessionWithMode(9, clock.Now, []string{"Проверка паузы."}, nil, ModeMultiline)
+	expected := session.Expected()
+	wrong := wrongRune(expected)
+
+	if outcome := session.TypeRune(wrong); outcome != OutcomeMistake {
+		t.Fatalf("wrong rune outcome = %v, want mistake", outcome)
+	}
+
+	if !session.Pause() {
+		t.Fatal("Pause() = false")
+	}
+
+	if session.Backspace() {
+		t.Fatal("Backspace() worked while paused")
+	}
+
+	if pending, ok := session.PendingMistake(); !ok || pending != wrong {
+		t.Fatalf("pending mistake after pause = (%q, %v), want (%q, true)", pending, ok, wrong)
+	}
+
+	if !session.Resume() {
+		t.Fatal("Resume() = false")
+	}
+
+	if !session.Backspace() {
+		t.Fatal("Backspace() did not work after resume")
+	}
+
+	if outcome := session.TypeRune(expected); outcome != OutcomeAccepted {
+		t.Fatalf("expected rune after resume outcome = %v, want accepted", outcome)
+	}
+}
+
+func TestMultilineCompletesSentenceAfterCorrection(t *testing.T) {
+	t.Parallel()
+
+	sentence := "Абв."
+	session := NewSessionWithMode(11, newTestClock().Now, []string{sentence}, nil, ModeMultiline)
+	runes := []rune(sentence)
+
+	for i, r := range runes {
+		if i == 1 {
+			wrong := wrongRune(r)
+			if outcome := session.TypeRune(wrong); outcome != OutcomeMistake {
+				t.Fatalf("char %d: wrong outcome = %v, want mistake", i, outcome)
+			}
+
+			if events := session.DrainEvents(); len(events) != 0 {
+				t.Fatalf("inserted mistake produced completion events: %+v", events)
+			}
+
+			if !session.Backspace() {
+				t.Fatalf("char %d: Backspace did not erase mistake", i)
+			}
+		}
+
+		if outcome := session.TypeRune(r); outcome != OutcomeAccepted {
+			t.Fatalf("char %d (%q): outcome = %v, want accepted", i, r, outcome)
+		}
+
+		events := session.DrainEvents()
+		if i < len(runes)-1 {
+			if len(events) != 0 {
+				t.Fatalf("char %d completed the sentence too early: %+v", i, events)
+			}
+
+			continue
+		}
+
+		if len(events) != 1 || events[0].Sentence != sentence || !events[0].CycleReset {
+			t.Fatalf("final events = %+v, want single cycle-reset completion for %q", events, sentence)
+		}
+	}
+
+	stats := session.Stats()
+	if stats.Chars != len(runes) || stats.Errors != 1 {
+		t.Fatalf("stats = %+v, want %d chars and 1 error", stats, len(runes))
+	}
+}
+
 func TestStreamShufflesWithoutImmediateRepeats(t *testing.T) {
 	t.Parallel()
 

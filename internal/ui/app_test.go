@@ -13,6 +13,7 @@ import (
 
 	"tren-tui/internal/records"
 	"tren-tui/internal/sentences"
+	"tren-tui/internal/settings"
 	"tren-tui/internal/typing"
 )
 
@@ -36,9 +37,10 @@ func (c *fakeClock) Advance(d time.Duration) {
 }
 
 type fixture struct {
-	clock *fakeClock
-	store *records.Store
-	seed  uint64
+	clock    *fakeClock
+	store    *records.Store
+	settings *settings.Store
+	seed     uint64
 }
 
 const (
@@ -74,9 +76,12 @@ func testTempDir(t *testing.T) string {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
+	dir := testTempDir(t)
+
 	return &fixture{
-		clock: &fakeClock{current: time.Date(2026, time.December, 16, 10, 0, 0, 0, time.UTC)},
-		store: records.NewStore(filepath.Join(testTempDir(t), "tren", "records.json")),
+		clock:    &fakeClock{current: time.Date(2026, time.December, 16, 10, 0, 0, 0, time.UTC)},
+		store:    records.NewStore(filepath.Join(dir, "tren", "records.json")),
+		settings: settings.NewStore(filepath.Join(dir, "tren", "settings.json")),
 	}
 }
 
@@ -87,9 +92,10 @@ func (f *fixture) newModel(width, height int) Model {
 	_ = bank.Load()
 
 	return NewModel(Config{
-		Store: f.store,
-		Bank:  bank,
-		Clock: f.clock.Now,
+		Store:    f.store,
+		Bank:     bank,
+		Settings: f.settings,
+		Clock:    f.clock.Now,
 		NextSeed: func() uint64 {
 			f.seed++
 			return f.seed*2654435761 + 17
@@ -661,7 +667,7 @@ func TestShortRunShowsResultsButIsNotCountedGlobally(t *testing.T) {
 	}
 
 	// The transient notice does not stick to the home screen.
-	m, _ = pressKey(t, m, "m")
+	m, _ = pressKey(t, m, "esc")
 	requireScreen(t, m, screenHome)
 	if m.notice != "" {
 		t.Fatalf("home notice after short run = %q, want empty", m.notice)
@@ -777,7 +783,7 @@ func TestFirstEmptyRunHasNoRecord(t *testing.T) {
 		t.Fatalf("store.Load() after empty run = (ok=%v, err=%v), want missing record", ok, err)
 	}
 
-	m, _ = pressRune(t, m, 'm')
+	m, _ = pressKey(t, m, "esc")
 	requireScreen(t, m, screenHome)
 
 	if view := plainView(m); !containsAll(view, "пока пусто - начни первый забег") {
@@ -859,7 +865,13 @@ func TestStatsKeyNavigation(t *testing.T) {
 	requireScreen(t, m, screenRun)
 	m = finishViaPause(t, m)
 
-	m, _ = pressKey(t, m, "ь") // Cyrillic ь, physical M
+	m, _ = pressKey(t, m, "m")
+	requireScreen(t, m, screenStats)
+
+	m, _ = pressKey(t, m, "ь")
+	requireScreen(t, m, screenStats)
+
+	m, _ = pressKey(t, m, "esc")
 	requireScreen(t, m, screenHome)
 
 	m = startRun(t, m)

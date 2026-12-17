@@ -462,7 +462,7 @@ func TestProgressShowsAggregatedHeatmapAndPersists(t *testing.T) {
 		t.Fatalf("post-run heatmap missing current run cell %q:\n%s", cell1, view)
 	}
 
-	m, _ = pressKey(t, m, "m")
+	m, _ = pressKey(t, m, "esc")
 	requireScreen(t, m, screenHome)
 	m, _ = pressKey(t, m, "s")
 	requireScreen(t, m, screenStats)
@@ -490,7 +490,8 @@ func TestProgressShowsAggregatedHeatmapAndPersists(t *testing.T) {
 		}
 	}
 
-	m, _ = pressKey(t, m, "m")
+	m, _ = pressKey(t, m, "esc")
+	requireScreen(t, m, screenHome)
 	m, _ = pressKey(t, m, "ы")
 
 	view = assertFrame(t, m, 100, 32)
@@ -684,7 +685,7 @@ func TestLegacyBestAppearsInHistory(t *testing.T) {
 		t.Fatalf("global stats do not include migrated best:\n%s", view)
 	}
 
-	m, _ = pressKey(t, m, "m")
+	m, _ = pressKey(t, m, "esc")
 	m, _ = pressKey(t, m, "s")
 	requireScreen(t, m, screenStats)
 

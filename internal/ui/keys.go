@@ -12,8 +12,14 @@ func keyName(msg tea.KeyPressMsg) string {
 	return strings.ToLower(msg.String())
 }
 
+// lockModifiers do not change the printed character, so they are ignored when
+// deciding whether a key event is printable.
+const lockModifiers = tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock
+
 // singleRune extracts exactly one printable rune from a key press. Multi-rune
-// input (paste, IME compositions) and special keys are rejected.
+// input (paste, IME compositions), key combinations and special keys are
+// rejected. On Windows VT input a bare Shift press arrives as Ctrl+Space with
+// empty Text, so the KeySpace fallback must ignore modifier combos.
 func singleRune(msg tea.KeyPressMsg) (rune, bool) {
 	key := msg.Key()
 	if key.Text != "" {
@@ -25,7 +31,7 @@ func singleRune(msg tea.KeyPressMsg) (rune, bool) {
 		return runes[0], true
 	}
 
-	if key.Code == tea.KeySpace {
+	if key.Code == tea.KeySpace && key.Mod&^lockModifiers == 0 {
 		return ' ', true
 	}
 

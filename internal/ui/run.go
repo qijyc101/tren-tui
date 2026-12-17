@@ -6,6 +6,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	zone "github.com/lrstanley/bubblezone/v2"
+
+	"tren-tui/internal/typing"
 )
 
 const (
@@ -75,6 +77,10 @@ func (m Model) runHeader(p palette, interactive bool) []string {
 }
 
 func (m Model) runBody(p palette, interactive bool) []string {
+	if m.run != nil && m.run.Mode() == typing.ModeMultiline {
+		return m.multilineRunBody(p, interactive)
+	}
+
 	w := trackWidth(m.width)
 	cursorX := w / 2
 
@@ -204,12 +210,26 @@ const (
 )
 
 func (m Model) statusLine(p palette) (string, statusKind) {
+	pendingRune, pending := rune(0), false
+	if m.run != nil && m.run.Mode() == typing.ModeMultiline {
+		pendingRune, pending = m.run.PendingMistake()
+	}
+
+	eraseHint := ""
+	if pending {
+		eraseHint = " · backspace стереть"
+	}
+
 	if m.latinStreak >= 2 {
-		return text(p.warning).Render("× раскладка? включи йцукен"), statusLayout
+		return text(p.warning).Render("× раскладка? включи йцукен" + eraseHint), statusLayout
 	}
 
 	if m.lastWrong != 0 {
-		return text(p.error).Render("× не та клавиша: " + describeWrongRune(m.lastWrong)), statusMistake
+		return text(p.error).Render("× не та клавиша: " + describeWrongRune(m.lastWrong) + eraseHint), statusMistake
+	}
+
+	if pending {
+		return text(p.error).Render("× не та клавиша: " + describeWrongRune(pendingRune) + eraseHint), statusMistake
 	}
 
 	if m.hint != "" {

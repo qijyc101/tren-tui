@@ -137,21 +137,7 @@ func composeScreen(width, height int, header, footer, body []string) string {
 // Zone markers inside the card survive the composition and are scanned later by
 // the root view.
 func overlayCard(background string, card []string, width, height int) string {
-	lines := strings.Split(background, "\n")
-	for len(lines) < height {
-		lines = append(lines, blank(width))
-	}
-
-	if len(lines) > height {
-		lines = lines[:height]
-	}
-
-	cardW := 0
-	for _, line := range card {
-		if w := lipgloss.Width(line); w > cardW {
-			cardW = w
-		}
-	}
+	cardW := widestLine(card)
 
 	x0 := (width - cardW) / 2
 	if x0 < 0 {
@@ -162,6 +148,29 @@ func overlayCard(background string, card []string, width, height int) string {
 	if y0 < 0 {
 		y0 = 0
 	}
+
+	return overlayCardAt(background, card, width, height, x0, y0)
+}
+
+func overlayCardAt(background string, card []string, width, height, x0, y0 int) string {
+	lines := strings.Split(background, "\n")
+	for len(lines) < height {
+		lines = append(lines, blank(width))
+	}
+
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+
+	if x0 < 0 {
+		x0 = 0
+	}
+
+	if y0 < 0 {
+		y0 = 0
+	}
+
+	cardW := widestLine(card)
 
 	for i, cardLine := range card {
 		y := y0 + i

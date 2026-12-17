@@ -6,6 +6,7 @@ import (
 	zone "github.com/lrstanley/bubblezone/v2"
 
 	"tren-tui/internal/sentences"
+	"tren-tui/internal/typing"
 )
 
 func (m Model) homeScreen() string {
@@ -46,8 +47,10 @@ func (m Model) homeScreenWith(p palette) string {
 	quit := zone.Mark(zoneQuit, renderButton(p, "выход", "q/ctrl+c", homeQuitWidth, buttonGhost, m.hoverZone == zoneQuit))
 	secondary := stats + spaces(buttonGap) + custom + spaces(buttonGap) + quit
 
+	mode := zone.Mark(zoneHomeMode, renderButton(p, "режим: "+modeLabel(m.mode), "m", homeModeWidth, buttonGhost, m.hoverZone == zoneHomeMode))
+
 	body := []string{
-		renderOverline(p, "бесконечный забег · строгий режим"),
+		renderOverline(p, m.homeOverline()),
 		"",
 		bold(p.ink).Render("печатай."),
 		bold(p.accent).Render("не глядя."),
@@ -56,6 +59,7 @@ func (m Model) homeScreenWith(p palette) string {
 		start,
 		secondary,
 		"",
+		mode,
 		"",
 		m.homeRecordLine(p),
 	}
@@ -65,6 +69,22 @@ func (m Model) homeScreenWith(p palette) string {
 	}
 
 	return composeScreen(m.width, m.height, header, footer, body)
+}
+
+func modeLabel(mode typing.Mode) string {
+	if mode == typing.ModeMultiline {
+		return "многострочный"
+	}
+
+	return "лента"
+}
+
+func (m Model) homeOverline() string {
+	if m.mode == typing.ModeMultiline {
+		return "бесконечный забег · многострочный"
+	}
+
+	return "бесконечный забег · лента"
 }
 
 func (m Model) homeProgressLine(p palette) string {

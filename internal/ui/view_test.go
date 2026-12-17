@@ -68,7 +68,8 @@ func TestHomeViewContent(t *testing.T) {
 		"ctrl+c выход",
 		"сбросить статистику",
 		"удалить свои",
-		"бесконечный забег · строгий режим",
+		"бесконечный забег · лента",
+		"режим: лента",
 		"0 / 200",
 		"личный рекорд",
 		"пока пусто - начни первый забег",
@@ -534,6 +535,20 @@ func TestKeyHelpers(t *testing.T) {
 
 	if r, ok := singleRune(tea.KeyPressMsg{Text: " ", Code: tea.KeySpace}); !ok || r != ' ' {
 		t.Errorf("singleRune(space text) = (%q, %v), want space", r, ok)
+	}
+
+	// Windows VT input delivers a bare Shift press as NUL, which Bubble Tea
+	// decodes as Ctrl+Space with empty Text; it must not type a space.
+	if _, ok := singleRune(tea.KeyPressMsg{Code: tea.KeySpace, Mod: tea.ModCtrl}); ok {
+		t.Error("singleRune accepted Ctrl+Space modifier event as printable text")
+	}
+
+	if _, ok := singleRune(tea.KeyPressMsg{Code: tea.KeySpace, Mod: tea.ModShift}); ok {
+		t.Error("singleRune accepted Shift+Space without text as printable text")
+	}
+
+	if r, ok := singleRune(tea.KeyPressMsg{Code: tea.KeySpace, Mod: tea.ModCapsLock}); !ok || r != ' ' {
+		t.Errorf("singleRune(space with lock modifier) = (%q, %v), want space", r, ok)
 	}
 
 	if _, ok := singleRune(tea.KeyPressMsg{Text: "аб", Code: 'а'}); ok {

@@ -244,6 +244,7 @@ func (m *Model) openCustom() {
 		}
 	}
 
+	m.dismissToast()
 	m.screen = screenCustom
 	m.customInput = nil
 	m.customImport = false

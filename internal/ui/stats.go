@@ -625,8 +625,14 @@ func (m Model) statsButtons(p palette) string {
 	}
 
 	again := zone.Mark(zoneAgain, renderButton(p, againLabel, "enter ↵", statsAgainWidth, buttonPrimary, m.hoverZone == zoneAgain))
-	menu := zone.Mark(zoneMenu, renderButton(p, "в меню", "m", statsMenuWidth, buttonGhost, m.hoverZone == zoneMenu))
+	menu := zone.Mark(zoneMenu, renderButton(p, "в меню", "esc", statsMenuWidth, buttonGhost, m.hoverZone == zoneMenu))
 	exit := zone.Mark(zoneExit, renderButton(p, "выход", "q/ctrl+c", statsExitWidth, buttonGhost, m.hoverZone == zoneExit))
 
-	return again + spaces(buttonGap) + menu + spaces(buttonGap) + exit
+	gap := spaces(buttonGap)
+	minWidth := lipgloss.Width(again) + lipgloss.Width(menu) + lipgloss.Width(exit) + 2*buttonGap
+	if inner := m.width - 2*sideMargin; minWidth > inner {
+		gap = spaces(1)
+	}
+
+	return again + gap + menu + gap + exit
 }
