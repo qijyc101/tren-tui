@@ -1,11 +1,11 @@
 {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "Touch typing trainer for the terminal with Russian ЙЦУКЕН sentences",
     "homepage": "https://github.com/qijyc101/tren-tui",
     "license": "Proprietary",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/qijyc101/tren-tui/releases/download/v0.1.0/tren-v0.1.0-windows-amd64.zip",
+            "url": "https://github.com/qijyc101/tren-tui/releases/download/v0.2.0/tren-v0.2.0-windows-amd64.zip",
             "hash": "0cc686f38055389672f287e17814fb8f133819bb360875d419062b11c22e4cfb",
             "bin": "tren.exe"
         }
