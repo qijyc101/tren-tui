@@ -106,6 +106,14 @@ type Model struct {
 	lastWrong   rune
 	latinStreak int
 	hint        string
+
+	chartOffset          int
+	chartSelected        int
+	chartHover           int
+	chartDrag            bool
+	chartDragMoved       bool
+	chartDragStartX      int
+	chartDragStartOffset int
 }
 
 type tickMsg struct {
@@ -142,16 +150,19 @@ func NewModel(cfg Config) Model {
 	}
 
 	model := Model{
-		screen:   screenHome,
-		width:    width,
-		height:   height,
-		dark:     cfg.Dark,
-		p:        newPalette(cfg.Dark),
-		clock:    clock,
-		nextSeed: nextSeed,
-		store:    cfg.Store,
-		bank:     bank,
-		settings: cfg.Settings,
+		screen:        screenHome,
+		width:         width,
+		height:        height,
+		dark:          cfg.Dark,
+		p:             newPalette(cfg.Dark),
+		clock:         clock,
+		nextSeed:      nextSeed,
+		store:         cfg.Store,
+		bank:          bank,
+		settings:      cfg.Settings,
+		chartOffset:   -1,
+		chartSelected: -1,
+		chartHover:    -1,
 	}
 
 	if cfg.Store != nil {
@@ -210,11 +221,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMotionMsg:
 		m.updateHover(msg)
+		m.handleChartMotion(msg)
 
 		return m, nil
 
 	case tea.MouseClickMsg:
 		return m.handleClick(msg)
+
+	case tea.MouseReleaseMsg:
+		m.handleChartRelease()
+
+		return m, nil
+
+	case tea.MouseWheelMsg:
+		m.handleChartWheel(msg)
+
+		return m, nil
 	}
 
 	return m, nil
@@ -421,6 +443,9 @@ func (m *Model) handleClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	case zoneHomeMode:
 		m.toggleMode()
 
+	case zoneStatsChart:
+		m.handleChartClick(msg)
+
 	case zoneResetConfirm:
 		return *m, m.confirmReset()
 
@@ -483,6 +508,7 @@ func (m *Model) startRun() tea.Cmd {
 	m.notice = ""
 	m.progressSaveFailed = false
 	m.dismissToast()
+	m.resetChartNavigation()
 
 	if m.bank != nil {
 		_ = m.bank.ReloadCustom()
@@ -603,6 +629,7 @@ func (m *Model) finishRun() {
 		}
 	}
 
+	m.resetChartNavigation()
 	m.screen = screenStats
 }
 
@@ -615,6 +642,7 @@ func (m *Model) goHome() {
 	m.lastWrong = 0
 	m.latinStreak = 0
 	m.hint = ""
+	m.resetChartNavigation()
 }
 
 func (m *Model) openProgress() {
@@ -623,6 +651,7 @@ func (m *Model) openProgress() {
 	m.notice = ""
 	m.hoverZone = ""
 	m.tickID++
+	m.resetChartNavigation()
 	m.dismissToast()
 }
 

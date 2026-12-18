@@ -16,6 +16,7 @@ func sampleRun(cpm float64, chars, errors int) Run {
 		Chars:    chars,
 		Errors:   errors,
 		Accuracy: float64(chars) / float64(chars+errors) * 100,
+		Elapsed:  time.Duration(float64(chars) / cpm * float64(time.Minute)),
 		At:       time.Date(2026, time.December, 16, 12, 0, 0, 0, time.UTC),
 	}
 }
@@ -45,7 +46,8 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 
 	for i := range runs {
-		if snapshot.Runs[i].CPM != runs[i].CPM || snapshot.Runs[i].Chars != runs[i].Chars || snapshot.Runs[i].Errors != runs[i].Errors {
+		if snapshot.Runs[i].CPM != runs[i].CPM || snapshot.Runs[i].Chars != runs[i].Chars || snapshot.Runs[i].Errors != runs[i].Errors ||
+			snapshot.Runs[i].Elapsed != runs[i].Elapsed {
 			t.Fatalf("run %d = %+v, want %+v", i, snapshot.Runs[i], runs[i])
 		}
 	}
@@ -105,6 +107,7 @@ func TestSnapshotRejectsInvalidRuns(t *testing.T) {
 		{CPM: 100, Chars: 10, Errors: -1, Accuracy: 100},
 		{CPM: 100, Chars: 10, Accuracy: 101},
 		{CPM: math.NaN(), Chars: 10, Accuracy: 100},
+		{CPM: 100, Chars: 10, Accuracy: 100, Elapsed: -time.Second},
 	}
 
 	for _, run := range invalid {
@@ -245,6 +248,8 @@ func TestStoreReset(t *testing.T) {
 func TestSummarize(t *testing.T) {
 	t.Parallel()
 
+	// 100 chars at 120 CPM take 50s; 300 chars at 80 CPM take 225s.
+	// The overall average must be weighted by active time: 400 chars / 275s.
 	summary := Summarize([]Run{
 		sampleRun(120, 100, 10),
 		sampleRun(80, 300, 0),
@@ -254,8 +259,13 @@ func TestSummarize(t *testing.T) {
 		t.Fatalf("summary totals = %+v, want 2 runs, 400 chars, 10 errors", summary)
 	}
 
-	if math.Abs(summary.AvgCPM-100) > 1e-9 {
-		t.Errorf("AvgCPM = %v, want 100", summary.AvgCPM)
+	if summary.Elapsed != 275*time.Second {
+		t.Fatalf("summary elapsed = %v, want 4m35s", summary.Elapsed)
+	}
+
+	wantAvg := 400.0 / (275.0 / 60.0)
+	if math.Abs(summary.AvgCPM-wantAvg) > 1e-9 {
+		t.Errorf("AvgCPM = %v, want %v", summary.AvgCPM, wantAvg)
 	}
 
 	if math.Abs(summary.BestCPM-120) > 1e-9 {
@@ -273,6 +283,88 @@ func TestSummarize(t *testing.T) {
 	}
 }
 
+func TestSummarizeFallsBackWhenElapsedIsMissing(t *testing.T) {
+	t.Parallel()
+
+	summary := Summarize([]Run{
+		{CPM: 120, Chars: 120, Errors: 0, Accuracy: 100},
+		{CPM: 60, Chars: 60, Errors: 0, Accuracy: 100},
+	})
+
+	if summary.Elapsed != 2*time.Minute {
+		t.Fatalf("inferred elapsed = %v, want 2m", summary.Elapsed)
+	}
+
+	if math.Abs(summary.AvgCPM-90) > 1e-9 {
+		t.Errorf("AvgCPM = %v, want 90", summary.AvgCPM)
+	}
+}
+
+func TestTopLetterErrors(t *testing.T) {
+	t.Parallel()
+
+	runs := []Run{
+		{CPM: 100, Chars: 100, Errors: 15, Accuracy: 87, Elapsed: time.Minute, ErrorHeat: map[string]int{
+			"о": 4,
+			"к": 2,
+			" ": 8,
+			"*": 3,
+		}},
+		{CPM: 100, Chars: 100, Errors: 12, Accuracy: 89, Elapsed: time.Minute, ErrorHeat: map[string]int{
+			"о": 1,
+			"к": 2,
+			"а": 2,
+			"ё": 3,
+		}},
+	}
+
+	top := TopLetterErrors(runs, 5)
+	want := []LetterError{
+		{Letter: 'о', Count: 5},
+		{Letter: 'к', Count: 4},
+		{Letter: 'ё', Count: 3},
+		{Letter: 'а', Count: 2},
+	}
+
+	if len(top) != len(want) {
+		t.Fatalf("TopLetterErrors() = %+v, want %+v", top, want)
+	}
+
+	for i := range want {
+		if top[i] != want[i] {
+			t.Fatalf("TopLetterErrors()[%d] = %+v, want %+v (all: %+v)", i, top[i], want[i], top)
+		}
+	}
+
+	limited := TopLetterErrors(runs, 2)
+	if len(limited) != 2 || limited[0].Letter != 'о' || limited[1].Letter != 'к' {
+		t.Fatalf("TopLetterErrors(limit=2) = %+v, want о and к", limited)
+	}
+
+	if got := TopLetterErrors(runs, 0); got != nil {
+		t.Fatalf("TopLetterErrors(limit=0) = %+v, want nil", got)
+	}
+}
+
+func TestLegacyRunDerivesElapsedOnLoad(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "records.json")
+	payload := `{"version": 1, "best": {"cpm": 100, "chars": 200, "errors": 4, "accuracy": 98}, "runs": [{"cpm": 120, "chars": 300, "errors": 3, "accuracy": 99, "at": "2026-12-16T12:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(payload), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	snapshot, err := NewStore(path).LoadSnapshot()
+	if err != nil {
+		t.Fatalf("LoadSnapshot() error = %v", err)
+	}
+
+	if len(snapshot.Runs) != 1 || snapshot.Runs[0].Elapsed != 150*time.Second {
+		t.Fatalf("legacy run elapsed = %+v, want 2m30s", snapshot.Runs)
+	}
+}
+
 func TestRunFromStats(t *testing.T) {
 	t.Parallel()
 
@@ -282,6 +374,10 @@ func TestRunFromStats(t *testing.T) {
 
 	if run.CPM != stats.CPM || run.Chars != stats.Chars || run.Errors != stats.Errors || math.Abs(run.Accuracy-stats.Accuracy) > 1e-9 {
 		t.Fatalf("RunFromStats() = %+v, stats = %+v", run, stats)
+	}
+
+	if run.Elapsed != stats.Elapsed {
+		t.Fatalf("RunFromStats() elapsed = %v, want %v", run.Elapsed, stats.Elapsed)
 	}
 
 	if !run.At.Equal(at) {

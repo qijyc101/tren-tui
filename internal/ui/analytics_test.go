@@ -179,12 +179,13 @@ func TestRenderChartBlock(t *testing.T) {
 
 		assertLinesWidth(t, lines, width)
 		plain := ansi.Strip(strings.Join(lines, "\n"))
-		if !containsAll(plain, "скорость по забегам", "средняя 148", "4 забега", "1200 знаков", "50 ошибок") {
+		// Average speed is weighted by run duration: 1200 chars / 8.297 active minutes.
+		if !containsAll(plain, "скорость по забегам", "средняя 145", "4 забега", "1200 знаков", "50 ошибок") {
 			t.Fatalf("chart width %d missing global stats:\n%s", width, plain)
 		}
 
-		if width >= 44 && !strings.Contains(plain, "96,0%") {
-			t.Fatalf("chart width %d missing overall accuracy:\n%s", width, plain)
+		if width >= 44 && !containsAll(plain, "96,0%", "лучшая 180") {
+			t.Fatalf("chart width %d missing overall accuracy or best speed:\n%s", width, plain)
 		}
 
 		if !containsBraille(plain) {
@@ -213,6 +214,32 @@ func TestRenderChartBlock(t *testing.T) {
 	assertLinesWidth(t, wide, 52)
 	if !containsBraille(ansi.Strip(strings.Join(wide, "\n"))) {
 		t.Fatal("200-run chart has no braille line")
+	}
+}
+
+func TestBrailleCanvasFillAndBestMarker(t *testing.T) {
+	canvas := newBrailleCanvas(4, 4)
+	canvas.line(0, 0, canvas.dotWidth()-1, 0)
+	canvas.fillBelowLine()
+
+	if got := canvas.levelAt(2, 2); got != dotLevelFill {
+		t.Fatalf("level under line at (2,2) = %v, want fill", got)
+	}
+
+	if got := canvas.levelAt(3, 2); got != dotLevelNone {
+		t.Fatalf("level at checkerboard gap (3,2) = %v, want none", got)
+	}
+
+	// The baselinerow is left for the x-axis, so dots there stay unfilled.
+	baselineY := (canvas.rows - 1) * 4
+	if got := canvas.levelAt(0, baselineY); got != dotLevelNone {
+		t.Fatalf("baseline dot level = %v, want none", got)
+	}
+
+	canvas.setLevel(0, 1, dotLevelBest)
+	glyph, level, ok := canvas.glyph(0, 0)
+	if !ok || level != dotLevelBest {
+		t.Fatalf("glyph() = (%q, %v, %v), want best level", glyph, level, ok)
 	}
 }
 
@@ -353,6 +380,10 @@ func TestStatsScreenShowsCurrentHeatmapAndRunHistory(t *testing.T) {
 
 	if !containsAll(view, "ошибки по буквам", "скорость по забегам", "1 забег", "20 знаков", "2 ошибки") {
 		t.Fatalf("stats view missing analytics for first run:\n%s", view)
+	}
+
+	if !containsAll(view, "время", "01:00") {
+		t.Fatalf("stats view missing run time:\n%s", view)
 	}
 
 	snapshot, err := f.store.LoadSnapshot()
@@ -523,7 +554,7 @@ func TestProgressShowsAggregatedHeatmapAndPersists(t *testing.T) {
 	requireScreen(t, restored, screenStats)
 
 	restoredView := assertFrame(t, restored, 100, 32)
-	if !containsAll(restoredView, "● статистика", "2 забега", "50 знаков", "5 ошибок") {
+	if !containsAll(restoredView, "● статистика", "2 забега", "50 знаков", "5 ошибок", "02:00", "топ 5 ошибок:") {
 		t.Fatalf("restored progress view missing global stats:\n%s", restoredView)
 	}
 
@@ -591,7 +622,7 @@ func TestProgressFramesAndEmptyState(t *testing.T) {
 		requireScreen(t, m, screenStats)
 
 		view := assertFrame(t, m, width, height)
-		if !containsAll(view, "● статистика", "лучший рекорд", "ошибки по буквам", "скорость по забегам", "3 забега", "начать забег", "в меню", "выход") {
+		if !containsAll(view, "● статистика", "лучший рекорд", "ошибки по буквам", "скорость по забегам", "3 забега", "начать забег", "в меню", "выход", "топ 5 ошибок:", "время") {
 			t.Fatalf("%dx%d progress view missing content:\n%s", width, height, view)
 		}
 
@@ -690,8 +721,62 @@ func TestLegacyBestAppearsInHistory(t *testing.T) {
 	requireScreen(t, m, screenStats)
 
 	progress := plainView(m)
-	if !containsAll(progress, "● статистика", "нет разбивки по буквам", "2 забега", "4 ошибки") {
-		t.Fatalf("progress view should explain missing legacy heat breakdown:\n%s", progress)
+	if !containsAll(progress, "● статистика", "нет разбивки по буквам", "2 забега", "4 ошибки", "03:00") {
+		t.Fatalf("progress view should explain missing legacy heat breakdown and total time:\n%s", progress)
+	}
+}
+
+func TestProgressShowsTotalTimeAndTopFiveLetterErrors(t *testing.T) {
+	f := newFixture(t)
+	at := f.clock.Now()
+
+	snapshot := records.Snapshot{
+		Best:    records.Best{CPM: 200, Chars: 200, Errors: 20, Accuracy: 90.9, At: at},
+		HasBest: true,
+		Runs: []records.Run{
+			{
+				CPM: 120, Chars: 120, Errors: 112, Accuracy: 51.7, Elapsed: time.Minute, At: at,
+				ErrorHeat: map[string]int{"о": 6, "к": 3, " ": 40, "*": 20},
+			},
+			{
+				CPM: 150, Chars: 225, Errors: 89, Accuracy: 71.7, Elapsed: 90 * time.Second, At: at,
+				ErrorHeat: map[string]int{"о": 6, "к": 4, "а": 5, "е": 4, "и": 3, "я": 1, " ": 10, "*": 5},
+			},
+		},
+	}
+	if err := f.store.SaveSnapshot(snapshot); err != nil {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+
+	// Total active time: 1m + 1m30s = 2m30s.
+	const wantTotal = "02:30"
+	const wantTop = "топ 5 ошибок: О 12 · К 7 · А 5 · Е 4 · И 3"
+
+	for _, size := range [][2]int{{56, 18}, {100, 32}} {
+		m := f.newModel(size[0], size[1])
+		m, _ = pressKey(t, m, "s")
+		requireScreen(t, m, screenStats)
+
+		view := assertFrame(t, m, size[0], size[1])
+		if !containsAll(view, wantTotal, "время") {
+			t.Fatalf("%dx%d progress view missing total time %s:\n%s", size[0], size[1], wantTotal, view)
+		}
+
+		topLine := ""
+		for _, line := range strings.Split(view, "\n") {
+			if strings.Contains(line, "топ 5 ошибок:") {
+				topLine = line
+				break
+			}
+		}
+
+		if !strings.Contains(topLine, wantTop) {
+			t.Fatalf("%dx%d top errors line = %q, want %q", size[0], size[1], topLine, wantTop)
+		}
+
+		if strings.Contains(topLine, "Я") || strings.Contains(topLine, "␣") || strings.Contains(topLine, "…") {
+			t.Fatalf("%dx%d top errors line includes non-top or non-letter entries: %q", size[0], size[1], topLine)
+		}
 	}
 }
 

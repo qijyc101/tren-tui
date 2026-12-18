@@ -269,6 +269,55 @@ func TestStatsCalculation(t *testing.T) {
 	}
 }
 
+func TestSpeedExcludesPauseTime(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	session := NewSession(12345, clock.Now)
+
+	const typed = 120
+	for i := 0; i < typed; i++ {
+		if outcome := session.TypeRune(session.Expected()); outcome != OutcomeAccepted {
+			t.Fatalf("char %d outcome = %v, want accepted", i, outcome)
+		}
+	}
+
+	clock.Advance(30 * time.Second)
+	if !session.Pause() {
+		t.Fatal("Pause() = false")
+	}
+
+	// Paused time must not count toward speed.
+	clock.Advance(5 * time.Minute)
+	if !session.Resume() {
+		t.Fatal("Resume() = false")
+	}
+
+	clock.Advance(30 * time.Second)
+	stats := session.Finish()
+
+	if stats.Elapsed != time.Minute {
+		t.Fatalf("elapsed = %v, want 1m", stats.Elapsed)
+	}
+
+	if math.Abs(stats.CPM-typed) > 1e-9 {
+		t.Fatalf("cpm = %v, want %d chars per active minute", stats.CPM, typed)
+	}
+
+	// Live stats use the same formula: 30 chars in 15 active seconds = 120 CPM.
+	clock2 := newTestClock()
+	session2 := NewSession(54321, clock2.Now)
+	for i := 0; i < 30; i++ {
+		session2.TypeRune(session2.Expected())
+	}
+
+	clock2.Advance(15 * time.Second)
+	stats2 := session2.Stats()
+	if math.Abs(stats2.CPM-120) > 1e-9 {
+		t.Fatalf("live cpm = %v, want 120", stats2.CPM)
+	}
+}
+
 func TestEmptySessionStats(t *testing.T) {
 	t.Parallel()
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"charm.land/lipgloss/v2"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -21,13 +22,14 @@ const (
 	fullStatsMinWidth   = 68
 	recordLabelText     = "личный рекорд"
 	emptyRecordNotice   = "рекорд не записан - ни одного знака"
+	topErrorLetters     = 5
 
 	compactChartRows       = 4
 	stackedDigitsChartRows = 6
 	sectionGapCap          = 2
 	compactSummaryHeight   = 2
-	compactBaseLines       = 1 + compactSummaryHeight + 1 // head, summary, buttons
-	digitsBaseLines        = 1 + digitHeight + 2 + 1 + 1  // status, digits, metrics, record, buttons
+	progressSummaryHeight  = 3
+	digitsBaseLines        = 1 + digitHeight + 2 + 1 + 1 // status, digits, metrics, record/top, buttons
 )
 
 var digitGlyphs = map[rune][digitHeight]string{
@@ -56,12 +58,19 @@ func (m Model) statsScreen() string {
 
 	header := headerLines(m.width, p, renderWordmark(p), "")
 
-	footer := footerLines(
-		m.width,
-		p,
-		renderHints(p, keyHint{key: "esc", label: "в меню"}, keyHint{key: "q/ctrl+c", label: "выход"}),
-		"",
-	)
+	hints := []keyHint{
+		{key: "esc", label: "в меню"},
+		{key: "q/ctrl+c", label: "выход"},
+	}
+	if len(m.history) > 0 {
+		hints = []keyHint{
+			{key: "esc", label: "в меню"},
+			{key: "график", label: "колесо/мышь"},
+			{key: "q/ctrl+c", label: "выход"},
+		}
+	}
+
+	footer := footerLines(m.width, p, renderHints(p, hints...), "")
 
 	body := m.statsBody(p)
 	if m.statsFromHome {
@@ -112,7 +121,12 @@ func (m Model) statsLayout() statsLayout {
 		}
 	}
 
-	base := compactBaseLines + noticeLines
+	summaryLines := compactSummaryHeight
+	if m.statsFromHome {
+		summaryLines = progressSummaryHeight
+	}
+
+	base := 1 + summaryLines + 1 + noticeLines // head, summary, buttons
 	preferredRows := compactChartRows
 	if digits {
 		base = digitsBaseLines + noticeLines
@@ -174,10 +188,10 @@ func (m Model) statsBody(p palette) []string {
 	}
 
 	if layout.sideBySide {
-		sections = append(sections, m.analyticsSideBySide(p, width, layout.chartRows))
+		sections = append(sections, m.analyticsSideBySide(p, width, layout.chartRows, m.heat, "ошибок нет"))
 	} else {
 		sections = append(sections, renderHeatmapBlock(p, m.heat, width))
-		sections = append(sections, renderChartBlock(p, m.history, width, layout.chartRows))
+		sections = append(sections, markChartZone(m.chartLines(width, layout.chartRows)))
 	}
 
 	sections = append(sections, []string{m.statsButtons(p)})
@@ -229,20 +243,22 @@ func (m Model) progressBody(p palette) []string {
 			best = summary.BestCPM
 		}
 
+		topLine := fitWidth(topErrorsLine(p, m.history, summary, heat), width)
 		sections = append(sections, []string{renderOverline(p, "статистика")})
 		sections = append(sections, renderHeroDigits(p, formatCPM(best), "лучший рекорд"))
 		sections = append(sections, renderProgressMetrics(p, summary, m.width-2*sideMargin))
+		sections = append(sections, []string{padLine(topLine, width)})
 	} else {
 		head := joinSides(width, renderOverline(p, "статистика"), m.progressRecordSummary(p, summary))
 		sections = append(sections, []string{head})
-		sections = append(sections, progressSummaryLines(p, summary, width))
+		sections = append(sections, progressSummaryLines(p, summary, m.history, heat, width))
 	}
 
 	if layout.sideBySide {
-		sections = append(sections, analyticsSideBySideBlock(p, m.history, heat, width, layout.chartRows, heatNote))
+		sections = append(sections, m.analyticsSideBySide(p, width, layout.chartRows, heat, heatNote))
 	} else {
 		sections = append(sections, renderHeatmapBlockWithNote(p, heat, width, heatNote))
-		sections = append(sections, renderChartBlock(p, m.history, width, layout.chartRows))
+		sections = append(sections, markChartZone(m.chartLines(width, layout.chartRows)))
 	}
 
 	sections = append(sections, []string{m.statsButtons(p)})
@@ -260,7 +276,7 @@ func (m Model) progressRecordSummary(p palette, summary records.Summary) string 
 		bold(p.ink).Render(formatCPM(best)+" зн/мин")
 }
 
-func progressSummaryLines(p palette, summary records.Summary, width int) []string {
+func progressSummaryLines(p palette, summary records.Summary, runs []records.Run, heat map[rune]int, width int) []string {
 	errStyle := bold(p.ink)
 	if summary.Errors > 0 {
 		errStyle = bold(p.error)
@@ -272,13 +288,50 @@ func progressSummaryLines(p palette, summary records.Summary, width int) []strin
 		text(p.muted).Render("набрано ") + bold(p.ink).Render(strconv.Itoa(summary.Chars)) + sep +
 		text(p.muted).Render("ошибки ") + errStyle.Render(strconv.Itoa(summary.Errors))
 
-	line2 := text(p.muted).Render("точность ") + bold(p.ink).Render(formatPercent(summary.Accuracy)) + sep +
-		text(p.muted).Render("средняя ") + bold(p.ink).Render(formatCPM(summary.AvgCPM)+" зн/мин")
+	buildLine2 := func(withUnit bool) string {
+		speed := text(p.muted).Render("средняя ") + bold(p.ink).Render(formatCPM(summary.AvgCPM))
+		if withUnit {
+			speed += " " + bold(p.ink).Render("зн/мин")
+		}
+
+		return text(p.muted).Render("точность ") + bold(p.ink).Render(formatPercent(summary.Accuracy)) + sep +
+			text(p.muted).Render("время ") + bold(p.ink).Render(formatClock(summary.Elapsed)) + sep +
+			speed
+	}
+
+	line2 := buildLine2(true)
+	if lipgloss.Width(line2) > width {
+		line2 = buildLine2(false)
+	}
+
+	line3 := topErrorsLine(p, runs, summary, heat)
 
 	return []string{
 		padLine(fitWidth(line1, width), width),
 		padLine(fitWidth(line2, width), width),
+		padLine(fitWidth(line3, width), width),
 	}
+}
+
+func topErrorsLine(p palette, runs []records.Run, summary records.Summary, heat map[rune]int) string {
+	prefix := text(p.muted).Render("топ 5 ошибок: ")
+	top := records.TopLetterErrors(runs, topErrorLetters)
+	if len(top) == 0 {
+		note := "нет ошибок по буквам"
+		if summary.Errors > 0 && heatTotal(heat) == 0 {
+			note = "нет разбивки по буквам"
+		}
+
+		return prefix + text(p.faint).Render(note)
+	}
+
+	parts := make([]string, 0, len(top))
+	for _, entry := range top {
+		label := strings.ToUpper(string(entry.Letter))
+		parts = append(parts, bold(p.ink).Render(label)+" "+bold(p.error).Render(strconv.Itoa(entry.Count)))
+	}
+
+	return prefix + strings.Join(parts, text(p.faint).Render(" · "))
 }
 
 func renderProgressMetrics(p palette, summary records.Summary, innerWidth int) []string {
@@ -287,9 +340,10 @@ func renderProgressMetrics(p palette, summary records.Summary, innerWidth int) [
 		strconv.Itoa(summary.Chars),
 		strconv.Itoa(summary.Errors),
 		formatPercent(summary.Accuracy),
+		formatClock(summary.Elapsed),
 	}
 
-	labels := []string{"забегов", "набрано", "ошибки", "точность"}
+	labels := []string{"забегов", "набрано", "ошибки", "точность", "время"}
 
 	return renderMetricsGrid(p, values, labels, 2, innerWidth)
 }
@@ -350,18 +404,14 @@ func (m Model) compactRecordSummary(p palette) string {
 	}
 }
 
-func (m Model) analyticsSideBySide(p palette, width, rows int) []string {
-	return analyticsSideBySideBlock(p, m.history, m.heat, width, rows, "ошибок нет")
-}
-
-func analyticsSideBySideBlock(p palette, runs []records.Run, heatErrors map[rune]int, width, rows int, heatNote string) []string {
+func (m Model) analyticsSideBySide(p palette, width, rows int, heatErrors map[rune]int, heatNote string) []string {
 	heat := renderHeatmapBlockWithNote(p, heatErrors, heatmapWidth, heatNote)
 	chartWidth := width - heatmapWidth - analyticsColumnGap
 	if chartWidth < 1 {
 		chartWidth = 1
 	}
 
-	chart := renderChartBlock(p, runs, chartWidth, rows)
+	chart := markChartZone(m.chartLines(chartWidth, rows))
 	height := max(len(heat), len(chart))
 	lines := make([]string, height)
 	for i := 0; i < height; i++ {
@@ -372,7 +422,7 @@ func analyticsSideBySideBlock(p palette, runs []records.Run, heatErrors map[rune
 
 		right := blank(chartWidth)
 		if i < len(chart) {
-			right = padLine(chart[i], chartWidth)
+			right = chart[i]
 		}
 
 		lines[i] = left + spaces(analyticsColumnGap) + right
@@ -512,7 +562,12 @@ func renderMetrics(p palette, stats typing.Stats, innerWidth int) []string {
 }
 
 func renderMetricsGrid(p palette, values, labels []string, errorIndex, innerWidth int) []string {
-	cellWidth := (innerWidth - 3*metricsGap) / 4
+	columns := len(values)
+	if columns < 1 {
+		columns = 1
+	}
+
+	cellWidth := (innerWidth - (columns-1)*metricsGap) / columns
 	if cellWidth > metricsMaxCellWidth {
 		cellWidth = metricsMaxCellWidth
 	}

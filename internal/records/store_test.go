@@ -183,6 +183,11 @@ func TestFromStats(t *testing.T) {
 		t.Fatalf("FromStats() = %+v, stats = %+v", best, stats)
 	}
 
+	run := RunFromStats(stats, at)
+	if run.Elapsed != stats.Elapsed {
+		t.Fatalf("RunFromStats() elapsed = %v, want %v", run.Elapsed, stats.Elapsed)
+	}
+
 	if !best.At.Equal(at) {
 		t.Fatalf("FromStats() time = %v, want %v", best.At, at)
 	}

@@ -140,11 +140,11 @@ func (s *Store) LoadSnapshot() (Snapshot, error) {
 			return Snapshot{}, fmt.Errorf("records: invalid run %d in %s: %w", i, s.path, err)
 		}
 
-		runs = append(runs, run)
+		runs = append(runs, normalizeRun(run))
 	}
 
 	if len(runs) == 0 {
-		runs = append(runs, runFromBest(payload.Best))
+		runs = append(runs, normalizeRun(runFromBest(payload.Best)))
 	}
 
 	return Snapshot{Best: payload.Best, HasBest: true, Runs: runs}, nil
@@ -261,6 +261,10 @@ func validate(best Best) error {
 }
 
 func validateRun(run Run) error {
+	if run.Elapsed < 0 {
+		return errors.New("elapsed must not be negative")
+	}
+
 	if err := validate(Best{
 		CPM:      run.CPM,
 		Chars:    run.Chars,

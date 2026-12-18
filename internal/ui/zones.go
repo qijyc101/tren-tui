@@ -19,6 +19,7 @@ const (
 	zoneAgain           = "stats.again"
 	zoneMenu            = "stats.menu"
 	zoneExit            = "stats.exit"
+	zoneStatsChart      = "stats.chart"
 	zoneCustomAdd       = "custom.add"
 	zoneCustomImport    = "custom.import"
 	zoneCustomBack      = "custom.back"
@@ -40,7 +41,7 @@ func (m *Model) activeZones() []string {
 	case screenPause:
 		ids = []string{zoneResume, zoneFinish}
 	case screenStats:
-		ids = []string{zoneAgain, zoneMenu, zoneExit}
+		ids = []string{zoneStatsChart, zoneAgain, zoneMenu, zoneExit}
 	case screenCustom:
 		if m.customImport {
 			ids = []string{zoneCustomImport, zoneCustomBack}
@@ -60,10 +61,20 @@ func (m *Model) updateHover(msg tea.MouseMsg) {
 	for _, id := range m.activeZones() {
 		z := zone.Get(id)
 		if z != nil && !z.IsZero() && z.InBounds(msg) {
+			if id == zoneStatsChart {
+				m.hoverZone = ""
+				m.updateChartHover(msg)
+
+				return
+			}
+
 			m.hoverZone = id
+			m.chartHover = -1
+
 			return
 		}
 	}
 
 	m.hoverZone = ""
+	m.chartHover = -1
 }

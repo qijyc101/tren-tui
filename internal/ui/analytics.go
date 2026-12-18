@@ -42,6 +42,17 @@ const (
 	axisFractionDigits   = 1
 	xLabelMinGap         = 2
 	brailleBase          = rune(0x2800)
+	chartMaxVisibleRuns  = 40
+	xTickMinSpacing      = 6
+	xTickMaxCount        = 6
+)
+
+const (
+	dotLevelNone uint8 = iota
+	dotLevelFill
+	dotLevelLine
+	dotLevelBest
+	dotLevelSelected
 )
 
 var heatAlphabetRows = [heatmapRows]string{
@@ -69,9 +80,29 @@ type chartPoint struct {
 }
 
 type brailleCanvas struct {
-	rows int
-	cols int
-	dots []bool
+	rows   int
+	cols   int
+	levels []uint8
+}
+
+type chartViewState struct {
+	offset int
+	active int
+}
+
+type chartGeometry struct {
+	width       int
+	start       int
+	end         int
+	offset      int
+	capacity    int
+	labelW      int
+	plotCols    int
+	lo          float64
+	hi          float64
+	topLabel    string
+	midLabel    string
+	bottomLabel string
 }
 
 func heatCells() [heatmapRows][]heatCell {
@@ -198,20 +229,25 @@ func renderHeatmapBlockWithNote(p palette, errors map[rune]int, width int, empty
 // line chart itself and its x-axis labels. Height is always
 // chartHeaderLines + rows + chartXAxisHeight and every line is padded to width.
 func renderChartBlock(p palette, runs []records.Run, width, rows int) []string {
+	return renderChartBlockWithState(p, runs, width, rows, chartViewState{offset: 0, active: -1})
+}
+
+func renderChartBlockWithState(p palette, runs []records.Run, width, rows int, state chartViewState) []string {
 	if rows < chartMinRows {
 		rows = chartMinRows
 	}
 
+	geo := computeChartGeometry(runs, width, state.offset)
 	lines := make([]string, 0, chartHeaderLines+rows+chartXAxisHeight)
-	lines = append(lines, renderChartHeader(p, runs, width)...)
-	plot, xLabels := renderLineChart(p, runs, width, rows)
+	lines = append(lines, renderChartHeader(p, runs, width, state)...)
+	plot, xLabels := renderLineChart(p, runs, geo, rows, state.active)
 	lines = append(lines, plot...)
 	lines = append(lines, xLabels)
 
 	return lines
 }
 
-func renderChartHeader(p palette, runs []records.Run, width int) []string {
+func renderChartHeader(p palette, runs []records.Run, width int, state chartViewState) []string {
 	title := text(p.muted).Render("скорость по забегам")
 	if len(runs) == 0 {
 		return []string{padLine(title, width), blank(width)}
@@ -219,14 +255,41 @@ func renderChartHeader(p palette, runs []records.Run, width int) []string {
 
 	summary := records.Summarize(runs)
 	avgValue := bold(p.ink).Render(formatCPM(summary.AvgCPM))
+	bestValue := bold(p.ink).Render(formatCPM(summary.BestCPM))
 	avgFull := text(p.muted).Render("средняя ") + avgValue + text(p.muted).Render(" зн/мин")
 	avgShort := text(p.muted).Render("средняя ") + avgValue
+	bestFull := bold(p.ink).Render("● лучшая ") + bestValue + text(p.muted).Render(" зн/мин")
+	bestShort := bold(p.ink).Render("● лучшая ") + bestValue
+	bestPlain := bold(p.ink).Render("лучшая ") + bestValue
 
-	avg := avgFull
-	if lipgloss.Width(title)+1+lipgloss.Width(avgFull) > width {
-		avg = avgShort
+	sep := text(p.faint).Render(" · ")
+	titleWidth := lipgloss.Width(title)
+	avgRight := avgShort
+	switch {
+	case titleWidth+1+lipgloss.Width(avgFull)+3+lipgloss.Width(bestFull) <= width:
+		avgRight = avgFull + sep + bestFull
+	case titleWidth+1+lipgloss.Width(avgFull)+3+lipgloss.Width(bestShort) <= width:
+		avgRight = avgFull + sep + bestShort
+	case titleWidth+1+lipgloss.Width(avgShort)+3+lipgloss.Width(bestShort) <= width:
+		avgRight = avgShort + sep + bestShort
+	case titleWidth+1+lipgloss.Width(avgShort)+3+lipgloss.Width(bestPlain) <= width:
+		avgRight = avgShort + sep + bestPlain
+	case titleWidth+1+lipgloss.Width(avgFull) <= width:
+		avgRight = avgFull
 	}
 
+	secondLine := chartTotalsLine(p, summary, width)
+	if state.active >= 0 && state.active < len(runs) {
+		secondLine = chartRunDetailLine(p, runs[state.active], state.active+1, width)
+	}
+
+	return []string{
+		joinSides(width, title, avgRight),
+		padLine(fitWidth(secondLine, width), width),
+	}
+}
+
+func chartTotalsLine(p palette, summary records.Summary, width int) string {
 	runsText := fmt.Sprintf("%d %s", summary.Runs, plural(summary.Runs, "забег", "забега", "забегов"))
 	chars := charsLabel(summary.Chars)
 	errs := errorsLabel(summary.Errors)
@@ -248,45 +311,70 @@ func renderChartHeader(p palette, runs []records.Run, width int) []string {
 		}
 	}
 
-	return []string{
-		joinSides(width, title, avg),
-		padLine(fitWidth(text(p.muted).Render(totals), width), width),
-	}
+	return text(p.muted).Render(totals)
 }
 
-func renderLineChart(p palette, runs []records.Run, width, rows int) ([]string, string) {
-	if len(runs) == 0 {
+func chartRunDetailLine(p palette, run records.Run, number, width int) string {
+	sep := text(p.faint).Render(" · ")
+	head := bold(p.accentHover).Render(fmt.Sprintf("● забег %d", number))
+	speed := bold(p.ink).Render(formatCPM(run.CPM) + " зн/мин")
+	chars := text(p.muted).Render("набрано ") + bold(p.ink).Render(strconv.Itoa(run.Chars))
+	acc := text(p.muted).Render("точность ") + bold(p.ink).Render(formatPercent(run.Accuracy))
+
+	full := head + sep + speed + sep + chars + sep + acc
+	if run.Elapsed > 0 {
+		timePart := text(p.muted).Render("время ") + bold(p.ink).Render(formatClock(run.Elapsed))
+		withTime := full + sep + timePart
+		if lipgloss.Width(withTime) <= width {
+			return withTime
+		}
+	}
+
+	variants := []string{
+		full,
+		head + sep + speed + sep + acc,
+		head + sep + speed,
+	}
+
+	for _, variant := range variants {
+		if lipgloss.Width(variant) <= width {
+			return variant
+		}
+	}
+
+	return variants[len(variants)-1]
+}
+
+func renderLineChart(p palette, runs []records.Run, geo chartGeometry, rows, active int) ([]string, string) {
+	if len(runs) == 0 || geo.end <= geo.start {
 		lines := make([]string, 0, rows)
 		middle := rows / 2
 		for row := 0; row < rows; row++ {
 			if row == middle {
-				lines = append(lines, centered(width, text(p.muted).Render("пока нет забегов")))
+				lines = append(lines, centered(geo.width, text(p.muted).Render("пока нет забегов")))
 				continue
 			}
 
-			lines = append(lines, blank(width))
+			lines = append(lines, blank(geo.width))
 		}
 
-		return lines, blank(width)
+		return lines, blank(geo.width)
 	}
 
-	values := make([]float64, len(runs))
-	minV, maxV := runs[0].CPM, runs[0].CPM
-	for i, run := range runs {
+	window := runs[geo.start:geo.end]
+	values := make([]float64, len(window))
+	bestIndex := 0
+	maxV := window[0].CPM
+	for i, run := range window {
 		values[i] = run.CPM
-		if run.CPM < minV {
-			minV = run.CPM
-		}
-
 		if run.CPM > maxV {
 			maxV = run.CPM
+			bestIndex = i
 		}
 	}
 
-	lo, hi := chartBounds(minV, maxV)
-	topLabel := formatAxisValue(hi)
-	midLabel := formatAxisValue((lo + hi) / 2)
-	bottomLabel := formatAxisValue(lo)
+	lo, hi := geo.lo, geo.hi
+	topLabel, midLabel, bottomLabel := geo.topLabel, geo.midLabel, geo.bottomLabel
 
 	midRow := -1
 	if rows >= 3 {
@@ -296,21 +384,8 @@ func renderLineChart(p palette, runs []records.Run, width, rows int) ([]string, 
 		}
 	}
 
-	labelW := lipgloss.Width(topLabel)
-	if w := lipgloss.Width(bottomLabel); w > labelW {
-		labelW = w
-	}
-
-	if midRow >= 0 {
-		if w := lipgloss.Width(midLabel); w > labelW {
-			labelW = w
-		}
-	}
-
-	plotCols := width - labelW - chartAxisGap
-	if plotCols < 1 {
-		plotCols = 1
-	}
+	labelW := geo.labelW
+	plotCols := geo.plotCols
 
 	canvas := newBrailleCanvas(rows, plotCols)
 	points := chartPoints(values, canvas.dotWidth(), canvas.dotHeight(), lo, hi)
@@ -327,6 +402,21 @@ func renderLineChart(p palette, runs []records.Run, width, rows int) ([]string, 
 		}
 	}
 
+	canvas.fillBelowLine()
+
+	if len(values) > 1 {
+		bestX := chartPointX(bestIndex, len(values), canvas.dotWidth())
+		bestY := chartValueY(maxV, canvas.dotHeight(), lo, hi)
+		markChartPoint(canvas, bestX, bestY, dotLevelBest)
+	}
+
+	activeRel := active - geo.start
+	if activeRel >= 0 && activeRel < len(window) {
+		activeX := chartPointX(activeRel, len(values), canvas.dotWidth())
+		activeY := chartValueY(window[activeRel].CPM, canvas.dotHeight(), lo, hi)
+		markChartPoint(canvas, activeX, activeY, dotLevelSelected)
+	}
+
 	lines := make([]string, 0, rows)
 	for row := 0; row < rows; row++ {
 		label, axis := chartRowChrome(row, rows, midRow, topLabel, midLabel, bottomLabel)
@@ -336,8 +426,8 @@ func renderLineChart(p palette, runs []records.Run, width, rows int) ([]string, 
 		b.WriteString(text(p.faint).Render(axis))
 
 		for col := 0; col < plotCols; col++ {
-			if glyph, ok := canvas.glyph(row, col); ok {
-				b.WriteString(text(p.accent).Render(string(glyph)))
+			if glyph, level, ok := canvas.glyph(row, col); ok {
+				b.WriteString(renderChartGlyph(p, glyph, level))
 				continue
 			}
 
@@ -349,15 +439,42 @@ func renderLineChart(p palette, runs []records.Run, width, rows int) ([]string, 
 			b.WriteByte(' ')
 		}
 
-		lines = append(lines, padLine(b.String(), width))
+		lines = append(lines, padLine(b.String(), geo.width))
 	}
 
 	xLabels := padLine(
-		spaces(labelW+chartAxisGap)+text(p.faint).Render(padLine(xLabelsText(len(runs), plotCols), plotCols)),
-		width,
+		spaces(labelW+chartAxisGap)+text(p.faint).Render(padLine(xLabelsText(geo.start+1, geo.end, plotCols), plotCols)),
+		geo.width,
 	)
 
 	return lines, xLabels
+}
+
+func markChartPoint(canvas *brailleCanvas, x, y int, level uint8) {
+	// Draw a 2x2 marker centered inside the point's character cell so it stands
+	// out from the line itself.
+	cellX := (x / 2) * 2
+	cellY := (y/4)*4 + 1
+	for dy := 0; dy <= 1; dy++ {
+		for dx := 0; dx <= 1; dx++ {
+			canvas.setLevel(cellX+dx, cellY+dy, level)
+		}
+	}
+}
+
+func renderChartGlyph(p palette, glyph rune, level uint8) string {
+	switch level {
+	case dotLevelSelected:
+		return bold(p.accentHover).Render(string(glyph))
+	case dotLevelBest:
+		return bold(p.ink).Render(string(glyph))
+	case dotLevelLine:
+		return bold(p.accent).Render(string(glyph))
+	case dotLevelFill:
+		return text(p.faint).Render(string(glyph))
+	default:
+		return text(p.muted).Render(string(glyph))
+	}
 }
 
 func chartRowChrome(row, rows, midRow int, topLabel, midLabel, bottomLabel string) (string, string) {
@@ -373,14 +490,108 @@ func chartRowChrome(row, rows, midRow int, topLabel, midLabel, bottomLabel strin
 	}
 }
 
-func xLabelsText(count, plotCols int) string {
-	last := strconv.Itoa(count)
-	if count <= 1 || lipgloss.Width(last)+xLabelMinGap > plotCols {
-		label := "1"
-		if count > 1 {
-			label = last
+func computeChartGeometry(runs []records.Run, width, desiredOffset int) chartGeometry {
+	if width < 1 {
+		width = 1
+	}
+
+	if len(runs) == 0 {
+		plotCols := width - chartAxisGap - 1
+		if plotCols < 1 {
+			plotCols = 1
 		}
 
+		return chartGeometry{width: width, plotCols: plotCols}
+	}
+
+	minV, maxV := runs[0].CPM, runs[0].CPM
+	for _, run := range runs[1:] {
+		if run.CPM < minV {
+			minV = run.CPM
+		}
+
+		if run.CPM > maxV {
+			maxV = run.CPM
+		}
+	}
+
+	lo, hi := chartBounds(minV, maxV)
+	topLabel := formatAxisValue(hi)
+	midLabel := formatAxisValue((lo + hi) / 2)
+	bottomLabel := formatAxisValue(lo)
+
+	labelW := lipgloss.Width(topLabel)
+	if w := lipgloss.Width(bottomLabel); w > labelW {
+		labelW = w
+	}
+
+	if w := lipgloss.Width(midLabel); w > labelW {
+		labelW = w
+	}
+
+	plotCols := width - labelW - chartAxisGap
+	if plotCols < 1 {
+		plotCols = 1
+	}
+
+	capacity := plotCols * 2
+	if capacity > chartMaxVisibleRuns {
+		capacity = chartMaxVisibleRuns
+	}
+
+	if capacity < 1 {
+		capacity = 1
+	}
+
+	n := len(runs)
+	start := 0
+	if n > capacity {
+		if desiredOffset < 0 {
+			start = n - capacity
+		} else {
+			start = desiredOffset
+			if start < 0 {
+				start = 0
+			}
+
+			if start > n-capacity {
+				start = n - capacity
+			}
+		}
+	}
+
+	end := start + capacity
+	if end > n {
+		end = n
+	}
+
+	return chartGeometry{
+		width:       width,
+		start:       start,
+		end:         end,
+		offset:      start,
+		capacity:    capacity,
+		labelW:      labelW,
+		plotCols:    plotCols,
+		lo:          lo,
+		hi:          hi,
+		topLabel:    topLabel,
+		midLabel:    midLabel,
+		bottomLabel: bottomLabel,
+	}
+}
+
+func xLabelsText(startRun, endRun, plotCols int) string {
+	if plotCols <= 0 {
+		return ""
+	}
+
+	if startRun > endRun {
+		startRun, endRun = endRun, startRun
+	}
+
+	if startRun == endRun {
+		label := strconv.Itoa(startRun)
 		left := (plotCols - lipgloss.Width(label)) / 2
 		if left < 0 {
 			left = 0
@@ -389,7 +600,125 @@ func xLabelsText(count, plotCols int) string {
 		return padLine(spaces(left)+label, plotCols)
 	}
 
-	return "1" + spaces(plotCols-1-lipgloss.Width(last)) + last
+	first := strconv.Itoa(startRun)
+	last := strconv.Itoa(endRun)
+	lastStart := plotCols - lipgloss.Width(last)
+	if lastStart < lipgloss.Width(first)+xLabelMinGap {
+		left := (plotCols - lipgloss.Width(last)) / 2
+		if left < 0 {
+			left = 0
+		}
+
+		return padLine(spaces(left)+last, plotCols)
+	}
+
+	buf := []rune(spaces(plotCols))
+	write := func(label string, col int) {
+		for i, r := range label {
+			if col+i >= 0 && col+i < len(buf) {
+				buf[col+i] = r
+			}
+		}
+	}
+
+	write(first, 0)
+	lastEnd := lipgloss.Width(first) - 1
+
+	maxTicks := plotCols / xTickMinSpacing
+	if maxTicks > xTickMaxCount {
+		maxTicks = xTickMaxCount
+	}
+
+	if maxTicks < 2 {
+		maxTicks = 2
+	}
+
+	ticks := chartTickValues(startRun, endRun, maxTicks)
+	span := float64(endRun - startRun)
+	for _, tick := range ticks {
+		if tick <= startRun || tick >= endRun {
+			continue
+		}
+
+		label := strconv.Itoa(tick)
+		labelW := lipgloss.Width(label)
+		pos := int(math.Round(float64(tick-startRun) / span * float64(plotCols-1)))
+		col := pos - labelW/2
+		if col < lastEnd+xLabelMinGap {
+			col = lastEnd + xLabelMinGap
+		}
+
+		if col+labelW > lastStart-1 {
+			continue
+		}
+
+		write(label, col)
+		lastEnd = col + labelW - 1
+	}
+
+	write(last, lastStart)
+
+	return string(buf)
+}
+
+func chartTickValues(startRun, endRun, maxTicks int) []int {
+	if startRun >= endRun {
+		return []int{startRun}
+	}
+
+	if maxTicks < 2 {
+		maxTicks = 2
+	}
+
+	span := endRun - startRun
+	raw := span / (maxTicks - 1)
+	if raw < 1 {
+		raw = 1
+	}
+
+	step := niceRunStep(raw)
+	values := []int{startRun}
+	for tick := ((startRun + step - 1) / step) * step; tick <= endRun; tick += step {
+		if tick <= startRun {
+			continue
+		}
+
+		if tick >= endRun {
+			break
+		}
+
+		values = append(values, tick)
+	}
+
+	if values[len(values)-1] != endRun {
+		values = append(values, endRun)
+	}
+
+	return values
+}
+
+func niceRunStep(raw int) int {
+	if raw <= 1 {
+		return 1
+	}
+
+	mag := 1
+	for mag*10 <= raw {
+		mag *= 10
+	}
+
+	switch {
+	case raw <= mag:
+		return mag
+	case raw <= 2*mag:
+		return 2 * mag
+	case raw <= (5*mag)/2:
+		return (5 * mag) / 2
+	case raw <= 5*mag:
+		return 5 * mag
+	default:
+		return 10 * mag
+	}
 }
 
 func chartBounds(minV, maxV float64) (float64, float64) {
@@ -456,39 +785,63 @@ func formatAxisValue(v float64) string {
 	return strings.Replace(strconv.FormatFloat(v, 'f', axisFractionDigits, 64), ".", ",", 1)
 }
 
+func chartValueY(value float64, dotH int, lo, hi float64) int {
+	if dotH < 1 {
+		return 0
+	}
+
+	if hi <= lo {
+		return dotH / 2
+	}
+
+	t := (hi - value) / (hi - lo)
+	y := int(math.Round(t * float64(dotH-1)))
+	if y < 0 {
+		y = 0
+	}
+
+	if y >= dotH {
+		y = dotH - 1
+	}
+
+	return y
+}
+
+func chartPointX(index, count, dotW int) int {
+	if dotW < 1 {
+		return 0
+	}
+
+	if count <= 1 {
+		return (dotW - 1) / 2
+	}
+
+	x := int(math.Round(float64(index) * float64(dotW-1) / float64(count-1)))
+	if x < 0 {
+		x = 0
+	}
+
+	if x >= dotW {
+		x = dotW - 1
+	}
+
+	return x
+}
+
 func chartPoints(values []float64, dotW, dotH int, lo, hi float64) []chartPoint {
 	if len(values) == 0 || dotW < 1 || dotH < 1 {
 		return nil
 	}
 
-	valueY := func(v float64) int {
-		if hi <= lo {
-			return dotH / 2
-		}
-
-		t := (hi - v) / (hi - lo)
-		y := int(math.Round(t * float64(dotH-1)))
-		if y < 0 {
-			y = 0
-		}
-
-		if y >= dotH {
-			y = dotH - 1
-		}
-
-		return y
-	}
-
 	n := len(values)
 	if n == 1 {
-		return []chartPoint{{x: (dotW - 1) / 2, y: valueY(values[0])}}
+		return []chartPoint{{x: chartPointX(0, 1, dotW), y: chartValueY(values[0], dotH, lo, hi)}}
 	}
 
 	if n <= dotW {
 		points := make([]chartPoint, n)
 		for i, v := range values {
-			x := int(math.Round(float64(i) * float64(dotW-1) / float64(n-1)))
-			points[i] = chartPoint{x: x, y: valueY(v)}
+			points[i] = chartPoint{x: chartPointX(i, n, dotW), y: chartValueY(v, dotH, lo, hi)}
 		}
 
 		return points
@@ -497,15 +850,7 @@ func chartPoints(values []float64, dotW, dotH int, lo, hi float64) []chartPoint 
 	sums := make([]float64, dotW)
 	counts := make([]int, dotW)
 	for i, v := range values {
-		x := int(math.Round(float64(i) * float64(dotW-1) / float64(n-1)))
-		if x < 0 {
-			x = 0
-		}
-
-		if x >= dotW {
-			x = dotW - 1
-		}
-
+		x := chartPointX(i, n, dotW)
 		sums[x] += v
 		counts[x]++
 	}
@@ -516,7 +861,7 @@ func chartPoints(values []float64, dotW, dotH int, lo, hi float64) []chartPoint 
 			continue
 		}
 
-		points = append(points, chartPoint{x: x, y: valueY(sums[x] / float64(counts[x]))})
+		points = append(points, chartPoint{x: x, y: chartValueY(sums[x]/float64(counts[x]), dotH, lo, hi)})
 	}
 
 	return points
@@ -524,9 +869,9 @@ func chartPoints(values []float64, dotW, dotH int, lo, hi float64) []chartPoint 
 
 func newBrailleCanvas(rows, cols int) *brailleCanvas {
 	return &brailleCanvas{
-		rows: rows,
-		cols: cols,
-		dots: make([]bool, rows*4*cols*2),
+		rows:   rows,
+		cols:   cols,
+		levels: make([]uint8, rows*4*cols*2),
 	}
 }
 
@@ -539,19 +884,26 @@ func (c *brailleCanvas) dotHeight() int {
 }
 
 func (c *brailleCanvas) set(x, y int) {
+	c.setLevel(x, y, dotLevelLine)
+}
+
+func (c *brailleCanvas) setLevel(x, y int, level uint8) {
 	if x < 0 || y < 0 || x >= c.dotWidth() || y >= c.dotHeight() {
 		return
 	}
 
-	c.dots[y*c.dotWidth()+x] = true
+	index := y*c.dotWidth() + x
+	if level > c.levels[index] {
+		c.levels[index] = level
+	}
 }
 
-func (c *brailleCanvas) at(x, y int) bool {
+func (c *brailleCanvas) levelAt(x, y int) uint8 {
 	if x < 0 || y < 0 || x >= c.dotWidth() || y >= c.dotHeight() {
-		return false
+		return dotLevelNone
 	}
 
-	return c.dots[y*c.dotWidth()+x]
+	return c.levels[y*c.dotWidth()+x]
 }
 
 func (c *brailleCanvas) line(x0, y0, x1, y1 int) {
@@ -587,23 +939,55 @@ func (c *brailleCanvas) line(x0, y0, x1, y1 int) {
 	}
 }
 
-func (c *brailleCanvas) glyph(row, col int) (rune, bool) {
+// fillBelowLine shades the area under the plotted curve with faint dots while
+// keeping the bottom text row free for the x-axis baseline.
+func (c *brailleCanvas) fillBelowLine() {
+	baselineDotY := (c.rows - 1) * 4
+	for x := 0; x < c.dotWidth(); x++ {
+		top := -1
+		for y := 0; y < c.dotHeight(); y++ {
+			if c.levelAt(x, y) >= dotLevelLine {
+				top = y
+				break
+			}
+		}
+
+		if top < 0 {
+			continue
+		}
+
+		for y := top + 1; y < c.dotHeight() && y < baselineDotY; y++ {
+			if (x+y)%2 == 0 {
+				c.setLevel(x, y, dotLevelFill)
+			}
+		}
+	}
+}
+
+func (c *brailleCanvas) glyph(row, col int) (rune, uint8, bool) {
 	mask := 0
+	level := dotLevelNone
 	baseX := col * 2
 	baseY := row * 4
 	for dy := 0; dy < 4; dy++ {
 		for dx := 0; dx < 2; dx++ {
-			if c.at(baseX+dx, baseY+dy) {
-				mask |= brailleDotBits[dy][dx]
+			dotLevel := c.levelAt(baseX+dx, baseY+dy)
+			if dotLevel == dotLevelNone {
+				continue
+			}
+
+			mask |= brailleDotBits[dy][dx]
+			if dotLevel > level {
+				level = dotLevel
 			}
 		}
 	}
 
 	if mask == 0 {
-		return 0, false
+		return 0, dotLevelNone, false
 	}
 
-	return brailleBase + rune(mask), true
+	return brailleBase + rune(mask), level, true
 }
 
 func intAbs(v int) int {
