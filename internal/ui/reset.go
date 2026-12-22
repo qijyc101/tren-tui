@@ -146,6 +146,7 @@ func (m *Model) resetStatistics() bool {
 	m.prevHasBest = false
 	m.statsFromHome = false
 	m.progressSaveFailed = false
+	m.runSamples = nil
 	m.resetChartNavigation()
 
 	return failed

@@ -84,6 +84,66 @@ func TestSessionStrictInput(t *testing.T) {
 	}
 }
 
+func TestTypedRunesRecordActiveTimestamps(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	session := NewSession(42, clock.Now)
+
+	first := session.Expected()
+	if outcome := session.TypeRune(first); outcome != OutcomeAccepted {
+		t.Fatalf("first rune outcome = %v", outcome)
+	}
+
+	second := session.Expected()
+	if outcome := session.TypeRune(second); outcome != OutcomeAccepted {
+		t.Fatalf("second rune outcome = %v", outcome)
+	}
+
+	clock.Advance(5 * time.Second)
+	if outcome := session.TypeRune(wrongRune(session.Expected())); outcome != OutcomeMistake {
+		t.Fatalf("mistake outcome = %v", outcome)
+	}
+
+	third := session.Expected()
+	if outcome := session.TypeRune(third); outcome != OutcomeAccepted {
+		t.Fatalf("third rune outcome = %v", outcome)
+	}
+
+	if !session.Pause() {
+		t.Fatal("Pause() = false")
+	}
+
+	clock.Advance(time.Minute)
+	if !session.Resume() {
+		t.Fatal("Resume() = false")
+	}
+
+	fourth := session.Expected()
+	if outcome := session.TypeRune(fourth); outcome != OutcomeAccepted {
+		t.Fatalf("fourth rune outcome = %v", outcome)
+	}
+
+	clock.Advance(2 * time.Second)
+	typed := session.TypedRunes()
+	wantRunes := []rune{first, second, third, fourth}
+	wantAt := []time.Duration{0, 0, 5 * time.Second, 5 * time.Second}
+	if len(typed) != len(wantRunes) {
+		t.Fatalf("typed runes = %+v, want %d entries", typed, len(wantRunes))
+	}
+
+	for i := range wantRunes {
+		if typed[i].Rune != wantRunes[i] || typed[i].At != wantAt[i] {
+			t.Fatalf("typed[%d] = %+v, want rune %q at %v", i, typed[i], wantRunes[i], wantAt[i])
+		}
+	}
+
+	typed[0].Rune = '!'
+	if session.TypedRunes()[0].Rune != first {
+		t.Fatal("TypedRunes returned a mutable internal slice")
+	}
+}
+
 func TestSessionSymbolErrors(t *testing.T) {
 	t.Parallel()
 

@@ -56,6 +56,7 @@ func (m *Model) resetChartNavigation() {
 	m.chartOffset = -1
 	m.chartSelected = -1
 	m.chartHover = -1
+	m.runChartHover = -1
 	m.chartDrag = false
 	m.chartDragMoved = false
 }
@@ -144,6 +145,10 @@ func (m *Model) scrollChart(delta int) {
 }
 
 func (m *Model) handleChartClick(msg tea.MouseClickMsg) bool {
+	if !m.statsFromHome {
+		return false
+	}
+
 	index := m.chartRunAt(msg)
 	if index < 0 {
 		return false
@@ -165,7 +170,7 @@ func (m *Model) handleChartClick(msg tea.MouseClickMsg) bool {
 }
 
 func (m *Model) handleChartMotion(msg tea.MouseMotionMsg) {
-	if m.screen != screenStats || !m.chartDrag {
+	if m.screen != screenStats || !m.statsFromHome || !m.chartDrag {
 		return
 	}
 
@@ -214,7 +219,7 @@ func (m *Model) handleChartRelease() {
 }
 
 func (m *Model) handleChartWheel(msg tea.MouseWheelMsg) {
-	if m.screen != screenStats || len(m.history) == 0 {
+	if m.screen != screenStats || !m.statsFromHome || len(m.history) == 0 {
 		return
 	}
 

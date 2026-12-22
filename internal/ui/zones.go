@@ -63,13 +63,20 @@ func (m *Model) updateHover(msg tea.MouseMsg) {
 		if z != nil && !z.IsZero() && z.InBounds(msg) {
 			if id == zoneStatsChart {
 				m.hoverZone = ""
-				m.updateChartHover(msg)
+				if m.statsFromHome {
+					m.runChartHover = -1
+					m.updateChartHover(msg)
+				} else {
+					m.chartHover = -1
+					m.runChartHover = m.runChartSampleAt(msg)
+				}
 
 				return
 			}
 
 			m.hoverZone = id
 			m.chartHover = -1
+			m.runChartHover = -1
 
 			return
 		}
@@ -77,4 +84,5 @@ func (m *Model) updateHover(msg tea.MouseMsg) {
 
 	m.hoverZone = ""
 	m.chartHover = -1
+	m.runChartHover = -1
 }

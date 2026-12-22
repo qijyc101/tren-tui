@@ -114,6 +114,9 @@ type Model struct {
 	chartDragMoved       bool
 	chartDragStartX      int
 	chartDragStartOffset int
+
+	runSamples    []runSpeedSample
+	runChartHover int
 }
 
 type tickMsg struct {
@@ -163,6 +166,7 @@ func NewModel(cfg Config) Model {
 		chartOffset:   -1,
 		chartSelected: -1,
 		chartHover:    -1,
+		runChartHover: -1,
 	}
 
 	if cfg.Store != nil {
@@ -509,6 +513,7 @@ func (m *Model) startRun() tea.Cmd {
 	m.progressSaveFailed = false
 	m.dismissToast()
 	m.resetChartNavigation()
+	m.runSamples = nil
 
 	if m.bank != nil {
 		_ = m.bank.ReloadCustom()
@@ -596,6 +601,7 @@ func (m *Model) finishRun() {
 	now := m.clock()
 	m.result = m.run.Finish()
 	m.heat = m.run.SymbolErrors()
+	m.runSamples = buildRunSpeedSamples(m.run.TypedRunes(), m.result.Elapsed)
 	m.statsFromHome = false
 	m.prevBest = m.best
 	m.prevHasBest = m.hasBest

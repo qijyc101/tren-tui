@@ -62,10 +62,16 @@ func (m Model) statsScreen() string {
 		{key: "esc", label: "в меню"},
 		{key: "q/ctrl+c", label: "выход"},
 	}
-	if len(m.history) > 0 {
+	if m.statsFromHome && len(m.history) > 0 {
 		hints = []keyHint{
 			{key: "esc", label: "в меню"},
 			{key: "график", label: "колесо/мышь"},
+			{key: "q/ctrl+c", label: "выход"},
+		}
+	} else if !m.statsFromHome && len(m.runSamples) > 0 {
+		hints = []keyHint{
+			{key: "esc", label: "в меню"},
+			{key: "график", label: "наведение"},
 			{key: "q/ctrl+c", label: "выход"},
 		}
 	}
@@ -191,7 +197,7 @@ func (m Model) statsBody(p palette) []string {
 		sections = append(sections, m.analyticsSideBySide(p, width, layout.chartRows, m.heat, "ошибок нет"))
 	} else {
 		sections = append(sections, renderHeatmapBlock(p, m.heat, width))
-		sections = append(sections, markChartZone(m.chartLines(width, layout.chartRows)))
+		sections = append(sections, markChartZone(m.analyticsChartLines(width, layout.chartRows)))
 	}
 
 	sections = append(sections, []string{m.statsButtons(p)})
@@ -258,7 +264,7 @@ func (m Model) progressBody(p palette) []string {
 		sections = append(sections, m.analyticsSideBySide(p, width, layout.chartRows, heat, heatNote))
 	} else {
 		sections = append(sections, renderHeatmapBlockWithNote(p, heat, width, heatNote))
-		sections = append(sections, markChartZone(m.chartLines(width, layout.chartRows)))
+		sections = append(sections, markChartZone(m.analyticsChartLines(width, layout.chartRows)))
 	}
 
 	sections = append(sections, []string{m.statsButtons(p)})
@@ -411,7 +417,7 @@ func (m Model) analyticsSideBySide(p palette, width, rows int, heatErrors map[ru
 		chartWidth = 1
 	}
 
-	chart := markChartZone(m.chartLines(chartWidth, rows))
+	chart := markChartZone(m.analyticsChartLines(chartWidth, rows))
 	height := max(len(heat), len(chart))
 	lines := make([]string, height)
 	for i := 0; i < height; i++ {

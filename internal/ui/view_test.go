@@ -176,7 +176,7 @@ func TestFramesAtVariousSizes(t *testing.T) {
 				t.Fatalf("stats frame missing content:\n%s", statsView)
 			}
 
-			if !containsAll(statsView, "ошибки по буквам", "скорость по забегам", "1 забег") {
+			if !containsAll(statsView, "ошибки по буквам", "скорость по времени", "15 знаков", "наведи на график") {
 				t.Fatalf("stats frame missing analytics:\n%s", statsView)
 			}
 

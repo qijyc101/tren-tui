@@ -651,8 +651,8 @@ func TestShortRunShowsResultsButIsNotCountedGlobally(t *testing.T) {
 		"ошибки 1",
 		"время 00:59",
 		"ошибки по буквам",
-		"скорость по забегам",
-		"1 забег",
+		"скорость по времени",
+		"20 знаков",
 	) {
 		t.Fatalf("short run stats view missing content:\n%s", view)
 	}

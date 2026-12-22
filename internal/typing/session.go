@@ -88,6 +88,13 @@ type CompletionEvent struct {
 	CycleReset bool
 }
 
+// TypedRune is one accepted rune with the active elapsed time at which it was
+// typed. Pause time is already excluded from At.
+type TypedRune struct {
+	At   time.Duration
+	Rune rune
+}
+
 // Session holds a single endless run. In tape mode input is strict: a wrong
 // rune counts as an error and never advances the cursor. In multiline mode a
 // wrong rune is inserted at the cursor and has to be erased with Backspace
@@ -109,6 +116,7 @@ type Session struct {
 
 	symbolErrors map[rune]int
 	events       []CompletionEvent
+	typed        []TypedRune
 }
 
 // NewSession creates a running session over the built-in corpus from a
@@ -190,6 +198,7 @@ func (s *Session) TypeRune(r rune) Outcome {
 	expected := s.source.at(s.pos)
 	if r == expected {
 		s.pos++
+		s.typed = append(s.typed, TypedRune{At: s.Elapsed(), Rune: r})
 		if event, ok := s.source.finishAt(s.pos); ok {
 			s.events = append(s.events, event)
 		}
@@ -234,6 +243,15 @@ func (s *Session) DrainEvents() []CompletionEvent {
 	s.events = nil
 
 	return events
+}
+
+// TypedRunes returns a copy of accepted runes with their active timestamps in
+// typing order.
+func (s *Session) TypedRunes() []TypedRune {
+	out := make([]TypedRune, len(s.typed))
+	copy(out, s.typed)
+
+	return out
 }
 
 // SymbolErrors returns mistake counts keyed by the expected character:

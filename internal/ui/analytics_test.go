@@ -378,7 +378,7 @@ func TestStatsScreenShowsCurrentHeatmapAndRunHistory(t *testing.T) {
 		t.Fatalf("stats view missing heat cell %q with count 2:\n%s", label, view)
 	}
 
-	if !containsAll(view, "ошибки по буквам", "скорость по забегам", "1 забег", "20 знаков", "2 ошибки") {
+	if !containsAll(view, "ошибки по буквам", "скорость по времени", "20 знаков", "наведи на график") {
 		t.Fatalf("stats view missing analytics for first run:\n%s", view)
 	}
 
@@ -402,8 +402,8 @@ func TestStatsScreenShowsCurrentHeatmapAndRunHistory(t *testing.T) {
 	}
 
 	view = plainView(m)
-	if !containsAll(view, "2 забега", "50 знаков", "2 ошибки", "скорость по забегам") {
-		t.Fatalf("stats view missing global stats after second run:\n%s", view)
+	if !containsAll(view, "скорость по времени", "30 знаков", "01:00") {
+		t.Fatalf("stats view missing current run chart after second run:\n%s", view)
 	}
 
 	snapshot, err = f.store.LoadSnapshot()
@@ -426,8 +426,15 @@ func TestStatsScreenShowsCurrentHeatmapAndRunHistory(t *testing.T) {
 	}
 
 	emptyView := plainView(restored)
-	if !containsAll(emptyView, "2 забега", "скорость по забегам") {
-		t.Fatalf("empty run should keep showing saved history:\n%s", emptyView)
+	if !containsAll(emptyView, "скорость по времени", "0 знаков") {
+		t.Fatalf("empty run should show its own timeline chart:\n%s", emptyView)
+	}
+
+	restored, _ = pressKey(t, restored, "esc")
+	restored, _ = pressKey(t, restored, "s")
+	progressView := assertFrame(t, restored, 100, 32)
+	if !containsAll(progressView, "2 забега", "50 знаков", "2 ошибки", "скорость по забегам") {
+		t.Fatalf("saved history should still be shown in global stats:\n%s", progressView)
 	}
 }
 
@@ -712,8 +719,8 @@ func TestLegacyBestAppearsInHistory(t *testing.T) {
 	}
 
 	view := plainView(m)
-	if !containsAll(view, "2 забега", "260 знаков", "4 ошибки") {
-		t.Fatalf("global stats do not include migrated best:\n%s", view)
+	if !containsAll(view, "скорость по времени", "60 знаков", "наведи на график") {
+		t.Fatalf("post-run stats missing current run timeline:\n%s", view)
 	}
 
 	m, _ = pressKey(t, m, "esc")
@@ -813,7 +820,7 @@ func TestSaveFailureNoticeFitsAllSizesAndKeepsHistoryInMemory(t *testing.T) {
 			}
 
 			view := assertFrame(t, m, size[0], size[1])
-			if !containsAll(view, saveFailedNotice, "ошибки по буквам", "скорость по забегам") {
+			if !containsAll(view, saveFailedNotice, "ошибки по буквам", "скорость по времени") {
 				t.Fatalf("stats frame missing notice or analytics:\n%s", view)
 			}
 		})
@@ -846,7 +853,7 @@ func TestStatsLayoutModes(t *testing.T) {
 		}
 
 		view := assertFrame(t, m, tc.width, tc.height)
-		if !containsAll(view, "ошибки по буквам", "скорость по забегам") {
+		if !containsAll(view, "ошибки по буквам", "скорость по времени") {
 			t.Errorf("%dx%d stats view missing analytics:\n%s", tc.width, tc.height, view)
 		}
 	}
